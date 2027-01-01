@@ -4,7 +4,7 @@ import { readFileText, saveFile } from './common';
 
 type Step = 'choose' | 'create' | 'recovery' | 'join';
 
-export function Setup({ onReady }: { onReady: (s: Session) => void }) {
+export function Setup({ onReady }: { onReady: (s: Session, pass: string) => void }) {
   const [step, setStep] = useState<Step>('choose');
   const [pass, setPass] = useState('');
   const [pass2, setPass2] = useState('');
@@ -104,7 +104,7 @@ export function Setup({ onReady }: { onReady: (s: Session) => void }) {
           <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
           I’ve saved my household key somewhere safe
         </label>
-        <button className="btn primary block" disabled={!saved} onClick={() => session && onReady(session)}>Continue</button>
+        <button className="btn primary block" disabled={!saved} onClick={() => session && onReady(session, pass)}>Continue</button>
       </div>
     );
   }
@@ -130,7 +130,7 @@ export function Setup({ onReady }: { onReady: (s: Session) => void }) {
       {passFields}
       {error && <p className="error">{error}</p>}
       <button className="btn primary block" disabled={!passOk || !recovery.trim() || busy}
-        onClick={() => run(async () => onReady(await restoreVault(recovery, pass, backup ?? undefined)))}>
+        onClick={() => run(async () => onReady(await restoreVault(recovery, pass, backup ?? undefined), pass))}>
         {busy ? 'Unlocking…' : 'Set up'}
       </button>
       <button className="btn link" onClick={() => setStep('choose')}>Back</button>

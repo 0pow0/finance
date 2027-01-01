@@ -3,11 +3,13 @@ import type { Alike } from '../lib/balances';
 import type { Ledger } from '../lib/ledger';
 import { isCard, isCategory } from '../lib/ledger';
 
-export function Sheet({ title, onClose, children, action, viewOnly }: {
+export function Sheet({ title, onClose, children, action, viewOnly, plain }: {
   title: string;
   onClose: () => void;
   /** Nothing in it is waiting to be saved, so it closes with Done. */
   viewOnly?: boolean;
+  /** Without the bar at the top. What's in it has its own way out. */
+  plain?: boolean;
   children: ReactNode;
   action?: ReactNode;
 }) {
@@ -19,11 +21,13 @@ export function Sheet({ title, onClose, children, action, viewOnly }: {
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-head">
-          <button className="btn link sheet-cancel" onClick={onClose}>{viewOnly ? 'Done' : 'Cancel'}</button>
-          <h2 className="sheet-title">{title}</h2>
-          <div className="sheet-action">{action}</div>
-        </div>
+        {!plain && (
+          <div className="sheet-head">
+            <button className="btn link sheet-cancel" onClick={onClose}>{viewOnly ? 'Done' : 'Cancel'}</button>
+            <h2 className="sheet-title">{title}</h2>
+            <div className="sheet-action">{action}</div>
+          </div>
+        )}
         {children}
       </div>
     </div>
@@ -43,6 +47,7 @@ const PATHS: Record<string, string> = {
   chevL: 'M15 18l-6-6 6-6',
   chevR: 'M9 18l6-6-6-6',
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
+  faceid: 'M3 8V6a3 3 0 0 1 3-3h2M16 3h2a3 3 0 0 1 3 3v2M21 16v2a3 3 0 0 1-3 3h-2M8 21H6a3 3 0 0 1-3-3v-2M8.5 8.8v1.7M15.5 8.8v1.7M12.2 8.8v4.4h-1M8.7 15.6c2 1.7 4.6 1.7 6.6 0',
 };
 
 export function Icon({ name }: { name: keyof typeof PATHS | string }) {

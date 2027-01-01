@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { monthOf, todayISO } from '../lib/dates';
 import { deleteTransaction, markReplaced, upsertTransaction, type Ledger, type Transaction } from '../lib/ledger';
 import { applyCategoryToSimilar, tidy } from '../lib/importer';
+import { faceIdReady } from '../lib/passkey';
 import { loadVault, requestPersistence, type Session } from '../lib/vault';
 import { Activity } from './Activity';
 import { Icon } from './common';
+import { FaceIdSheet } from './FaceId';
 import { Home } from './Home';
 import { Settings } from './Settings';
 import { Setup } from './Setup';
@@ -15,11 +17,21 @@ import { describeStatus, useSync } from './useSync';
 type Screen = 'loading' | 'setup' | 'locked' | 'open';
 type Tab = 'home' | 'activity' | 'settings';
 
-function readAutoLock(): number {
+const KEY = { autoLock: 'autoLockMinutes', faceIdOffer: 'faceIdOffer' };
+
+function remembered(key: string): string | null {
   try {
-    return Number(localStorage.getItem('autoLockMinutes')) || 5;
+    return localStorage.getItem(key);
   } catch {
-    return 5;
+    return null;
+  }
+}
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // not persisted; fine
   }
 }
 
@@ -34,8 +46,13 @@ export function App() {
   const [person, setPerson] = useState<string | null>(null);
   const [later, setLater] = useState<string[]>([]);
   const [toastMsg, setToastMsg] = useState('');
-  const [autoLock, setAutoLockState] = useState(readAutoLock);
+  const [autoLock, setAutoLockState] = useState(() => Number(remembered(KEY.autoLock)) || 5);
+  /** Whether the lock screen may ask for Face ID by itself: not when someone just locked the app in front of them. */
+  const [askAtOnce, setAskAtOnce] = useState(true);
+  /** The passphrase, from typing it until the offer to use Face ID is answered. */
+  const [offer, setOffer] = useState<string | null>(null);
   const lastActive = useRef(Date.now());
+  const away = useRef(false);
   const ledgerRef = useRef<Ledger | null>(null);
   ledgerRef.current = ledger;
 
@@ -50,10 +67,12 @@ export function App() {
     setTimeout(() => setToastMsg(''), 3000);
   }, []);
 
-  const lock = useCallback(() => {
+  const lock = useCallback((cameBack = false) => {
     setSession(null);
     setLedger(null);
     setEditing(null);
+    setOffer(null);
+    setAskAtOnce(cameBack);
     setScreen('locked');
   }, []);
 
@@ -62,9 +81,14 @@ export function App() {
     if (screen !== 'open') return;
     const bump = () => (lastActive.current = Date.now());
     const check = () => {
-      if (Date.now() - lastActive.current > autoLock * 60_000) lock();
+      if (Date.now() - lastActive.current > autoLock * 60_000) lock(away.current);
     };
-    const onVisible = () => (document.visibilityState === 'visible' ? check() : undefined);
+    const onVisible = () => {
+      away.current = true;
+      if (document.visibilityState !== 'visible') return;
+      check();
+      away.current = false;
+    };
     bump();
     window.addEventListener('pointerdown', bump);
     window.addEventListener('keydown', bump);
@@ -78,7 +102,10 @@ export function App() {
     };
   }, [screen, autoLock, lock]);
 
-  function opened(s: Session) {
+  function opened(s: Session, pass?: string) {
+    if (pass && !s.hasPasskey && remembered(KEY.faceIdOffer) !== 'no') {
+      void faceIdReady().then((ok) => ok && setOffer(pass));
+    }
     setSession(s);
     setLedger(s.ledger);
     setTab('home');
@@ -117,17 +144,13 @@ export function App() {
 
   function setAutoLock(m: number) {
     setAutoLockState(m);
-    try {
-      localStorage.setItem('autoLockMinutes', String(m));
-    } catch {
-      // not persisted; fine
-    }
+    remember(KEY.autoLock, String(m));
   }
 
   if (screen === 'loading') return null;
   if (screen === 'setup') return <Setup onReady={opened} />;
   if (screen === 'locked' || !session || !ledger) {
-    return <Unlock onReady={opened} onErased={() => setScreen('setup')} />;
+    return <Unlock auto={askAtOnce} onReady={opened} onErased={() => setScreen('setup')} />;
   }
 
   const reviewCount = ledger.transactions.filter((t) => t.flag === '!').length;
@@ -164,7 +187,7 @@ export function App() {
           onChange={commit} toast={toast} />
       )}
       {tab === 'settings' && (
-        <Settings session={session} ledger={ledger} onChange={commit} onReplace={(l) => commit(markReplaced(l))} onLock={lock}
+        <Settings session={session} ledger={ledger} onChange={commit} onReplace={(l) => commit(markReplaced(l))} onLock={() => lock()}
           sync={sync}
           onErased={() => { setSession(null); setLedger(null); setScreen('setup'); }}
           autoLock={autoLock} setAutoLock={setAutoLock} toast={toast} />
@@ -188,6 +211,12 @@ export function App() {
             setEditing(null);
             toast('Deleted');
           }} />
+      )}
+
+      {offer && (
+        <FaceIdSheet session={session} known={offer} onClose={() => setOffer(null)}
+          onNever={() => { remember(KEY.faceIdOffer, 'no'); setOffer(null); }}
+          onDone={() => { setOffer(null); toast('Face ID is on'); }} />
       )}
 
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}

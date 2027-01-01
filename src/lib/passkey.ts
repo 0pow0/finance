@@ -29,6 +29,16 @@ export function passkeysAvailable(): boolean {
   return typeof window !== 'undefined' && !!window.PublicKeyCredential && !!navigator.credentials;
 }
 
+/** Whether this phone has Face ID or Touch ID set up, so that it's worth offering. */
+export async function faceIdReady(): Promise<boolean> {
+  if (!passkeysAvailable()) return false;
+  try {
+    return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+  } catch {
+    return false;
+  }
+}
+
 type PrfResults = { enabled?: boolean; results?: { first?: ArrayBuffer | Uint8Array } };
 const prfOf = (cred: PublicKeyCredential) =>
   (cred.getClientExtensionResults() as { prf?: PrfResults }).prf;

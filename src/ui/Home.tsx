@@ -401,15 +401,17 @@ function CategorySheet({ ledger, alikes, account, month, person, budgeted, onClo
                 <button className="row" key={t.id} disabled={isPendingTxn(t)} onClick={() => onOpenTxn(t)}>
                   {card && <CardIcon title={cardTitle(ledger, card)} />}
                   <div className="grow">
-                    <div className="title">
-                      {t.flag === '!' && <span className="new-dot on inline" aria-label="Needs review" />}{t.payee || t.narration || '(no payee)'}
+                    <div className="spread">
+                      <span className="title">
+                        {t.flag === '!' && <span className="new-dot on inline" role="img" aria-label="Needs review" />}{t.payee || t.narration || '(no payee)'}
+                      </span>
+                      <span className={`amt ${amount < 0 ? 'good' : ''}`}>{amount < 0 ? `+${formatUSD(-amount)}` : formatUSD(amount)}</span>
                     </div>
-                    <div className="tiny muted one">
+                    <div className="tiny muted">
                       {[shortDate(t.date), isPendingTxn(t) && 'Pending', !person && card?.owner, card && cardParts(cardTitle(ledger, card)).name].filter(Boolean).join(' · ')}
                     </div>
                     <AlikeNote alike={alikes.get(t.id)} />
                   </div>
-                  <span className={`amt ${amount < 0 ? 'good' : ''}`}>{amount < 0 ? `+${formatUSD(-amount)}` : formatUSD(amount)}</span>
                 </button>
               );
             })}

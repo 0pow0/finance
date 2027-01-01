@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { lookAlikes } from '../lib/balances';
 import { counted, livePending } from '../lib/bankview';
-import { cardAndOwner, cardTitle, groupByOwner } from '../lib/cards';
+import { cardTitle, groupByOwner, shortTitle } from '../lib/cards';
 import {
   SHARED, accountLabel, approveTransactions, isAccountUsed, isCard, isCategory, ownerMap, sortedTransactions, txnAmount, txnOwner, txnSides,
   type Ledger, type Transaction,
@@ -9,6 +9,7 @@ import {
 import { formatUSD } from '../lib/money';
 import { cardChecks } from '../lib/settle';
 import { AlikeNote, cards, shortDate } from './common';
+import { Icon, SpendingIcon } from './looks';
 
 export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, toast }: {
   ledger: Ledger;
@@ -68,16 +69,20 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
     rows += day[1].length;
   }
 
-  /** "Chase Sapphire · Ana", with the owner only while everyone is shown. */
+  /** "Ana · Chase Sapphire", with the owner only while everyone is shown. */
   const cardText = (name: string) => {
     const a = ledger.accounts.find((x) => x.name === name);
-    return a ? cardAndOwner(ledger, a, !who) : accountLabel(ledger, name);
+    if (!a) return accountLabel(ledger, name);
+    return [!who && a.owner, shortTitle(ledger, a)].filter(Boolean).join(' · ');
   };
 
   return (
     <div className="stack">
       <h1>Activity</h1>
-      <input className="input search" type="search" placeholder="Search payee, note, category" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div className="search">
+        <Icon name="search" />
+        <input className="input" type="search" placeholder="Search payee, note, category" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </div>
       {people.length > 0 && (
         <div className="seg" role="tablist" aria-label="Whose transactions">
           {['', ...people].map((p) => (
@@ -120,11 +125,14 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
           <div className="list">
             {pending.map((p) => (
               <div className="row pending-row" key={`${p.card}:${p.id}`}>
+                <SpendingIcon account={p.payment ? undefined : p.category} />
                 <div className="grow">
-                  <div className="title">{p.payee}</div>
+                  <div className="spread">
+                    <span className="title">{p.payee}</span>
+                    <span className={`amt muted ${p.amount < 0 ? 'good' : ''}`}>{p.amount < 0 ? `+${formatUSD(-p.amount)}` : formatUSD(p.amount)}</span>
+                  </div>
                   <div className="tiny muted">{shortDate(p.date)} · {p.payment ? 'Payment' : accountLabel(ledger, p.category)} · {cardText(p.card)}</div>
                 </div>
-                <span className={`amt muted ${p.amount < 0 ? 'good' : ''}`}>{p.amount < 0 ? `+${formatUSD(-p.amount)}` : formatUSD(p.amount)}</span>
               </div>
             ))}
           </div>
@@ -155,16 +163,18 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
                 const own = t.postings.find((p) => isCard(p.account)) ?? from;
                 return (
                   <button className="row" key={t.id} onClick={() => onOpen(t)}>
-                    <span className={`new-dot ${t.flag === '!' ? 'on' : ''}`} aria-label={t.flag === '!' ? 'Needs review' : undefined} />
+                    <SpendingIcon account={spending ? t.postings.find((p) => isCategory(p.account))!.account : undefined} dot={t.flag === '!'} />
                     <div className="grow">
-                      <div className="title">{t.payee || t.narration || '(no payee)'}</div>
+                      <div className="spread">
+                        <span className="title">{t.payee || t.narration || '(no payee)'}</span>
+                        <span className={`amt ${!spending ? 'muted' : amt < 0 ? 'good' : ''}`}>
+                          {spending && amt < 0 ? `+${formatUSD(-amt)}` : formatUSD(Math.abs(amt))}
+                        </span>
+                      </div>
                       <div className="tiny muted">{[kind, own && cardText(own.account)].filter(Boolean).join(' · ')}</div>
                       {spending && !counts.has(t.id) && <div className="tiny muted">Added by hand, not counted</div>}
                       <AlikeNote alike={alikes.get(t.id)} />
                     </div>
-                    <span className={`amt ${!spending ? 'muted' : amt < 0 ? 'good' : ''}`}>
-                      {spending && amt < 0 ? `+${formatUSD(-amt)}` : formatUSD(Math.abs(amt))}
-                    </span>
                   </button>
                 );
               })}

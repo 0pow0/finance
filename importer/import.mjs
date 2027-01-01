@@ -21,6 +21,10 @@ const ACCESS = join(DATA, 'config/simplefin-access.enc.json');
 // Always this far back, so a card that was just added, or a bank connected again after weeks, arrives complete.
 // The phone widget reads the same days.
 const DAYS = 45;
+// On the first run of a month also the days before that: what a bank listed late, took back or changed, and the
+// older purchases of a new card. SimpleFIN gives up to 90 days per request.
+const MORE = 88;
+const LAST_FULL = join(DATA, 'config/last-full-fetch.json');
 const ALLOW_HTTP = process.env.ALLOW_INSECURE_HTTP === '1'; // tests only
 
 function stop(message, code = 1) {
@@ -66,18 +70,31 @@ async function accessUrl(setupToken) {
   return url;
 }
 
-async function fetchAccounts(access) {
+async function fetchAccounts(access, full) {
   const url = checkUrl(access);
   const auth = Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString('base64');
   const base = `${url.protocol}//${url.host}${url.pathname.replace(/\/$/, '')}`;
   const start = Math.floor(Date.now() / 1000) - DAYS * 86400;
-  const res = await fetch(`${base}/accounts?start-date=${start}&pending=1`, { headers: { Authorization: `Basic ${auth}` } });
+  const ask = (query) => fetch(`${base}/accounts?${query}`, { headers: { Authorization: `Basic ${auth}` } });
+  const res = await ask(`start-date=${start}&pending=1`);
   if (res.status === 402) stop('SimpleFIN Bridge says payment is required. Check your SimpleFIN subscription.');
   if (res.status === 403) {
     stop('SimpleFIN access was revoked. Create a new setup token in SimpleFIN Bridge, update the SIMPLEFIN_SETUP_TOKEN secret, and delete config/simplefin-access.enc.json.');
   }
   if (!res.ok) stop(`SimpleFIN request failed (HTTP ${res.status}).`);
-  return res.json();
+  const data = await res.json();
+  if (!full) return { data };
+  const before = await ask(`start-date=${start - MORE * 86400}&end-date=${start + 86400}`).catch(() => null);
+  if (!before?.ok) {
+    console.log('Older transactions could not be fetched. The next run tries again.');
+    return { data };
+  }
+  const older = new Map(((await before.json()).accounts ?? []).map((a) => [a.id, a.transactions ?? []]));
+  for (const a of data.accounts ?? []) {
+    const listed = new Set((a.transactions ?? []).map((t) => t.id));
+    a.transactions = [...(older.get(a.id) ?? []).filter((t) => !t.pending && !listed.has(t.id)), ...(a.transactions ?? [])];
+  }
+  return { data, complete: true };
 }
 
 async function main() {
@@ -88,7 +105,8 @@ async function main() {
   }
   const { kid, publicJwk } = JSON.parse(await readFile(PUBLIC_KEY, 'utf8'));
 
-  const data = await fetchAccounts(await accessUrl(setupToken));
+  const lastFull = existsSync(LAST_FULL) ? JSON.parse(await readFile(LAST_FULL, 'utf8')).at : '';
+  const { data, complete } = await fetchAccounts(await accessUrl(setupToken), lastFull.slice(0, 7) !== new Date().toISOString().slice(0, 7));
 
   const messages = [...(data.errors ?? []), ...(data.errlist ?? []).map((e) => e.msg ?? String(e))];
   for (const m of messages) console.log(`SimpleFIN notice: ${m}`);
@@ -150,6 +168,7 @@ async function main() {
   await mkdir(join(DATA, 'inbox'), { recursive: true });
   const name = `${fetchedAt.replace(/[:.]/g, '-')}.json`;
   await writeFile(join(DATA, 'inbox', name), JSON.stringify(sealed) + '\n');
+  if (complete) await writeFile(LAST_FULL, JSON.stringify({ at: fetchedAt }) + '\n');
   console.log(`Saved encrypted import inbox/${name}. Phones will pick it up on their next sync.`);
 }
 

@@ -13,7 +13,8 @@ let server: Server;
 let port = 0;
 let claims = 0;
 let lastAuth = '';
-let since = 0;
+let asked: URLSearchParams[] = [];
+let busy = false;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -25,15 +26,23 @@ beforeAll(async () => {
     }
     if (req.url?.startsWith('/simplefin/accounts')) {
       lastAuth = req.headers.authorization ?? '';
-      since = Number(new URL(req.url, 'http://x').searchParams.get('start-date'));
+      const query = new URL(req.url, 'http://x').searchParams;
+      asked.push(query);
+      const older = query.has('end-date');
+      if (older && busy) {
+        res.statusCode = 503;
+        res.end();
+        return;
+      }
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({
         errors: ['Chase: please reauthenticate soon'],
         accounts: [{
           id: 'ACT-1', name: 'Sapphire', currency: 'USD', org: { name: 'Chase', domain: 'chase.com' },
           transactions: [
-            { id: 'T1', posted: 1791460800, amount: '-12.50', description: 'STARBUCKS' },
-            { id: 'T2', posted: 0, amount: '-3.00', description: 'PENDING', pending: true },
+            ...(older ? [{ id: 'T0', posted: 1790460800, amount: '-7.00', description: 'TARGET' }] : []),
+            { id: 'T1', posted: 1791460800, amount: '-12.50', description: 'STARBUCKS' }, // on the day that both cover
+            ...(older ? [] : [{ id: 'T2', posted: 0, amount: '-3.00', description: 'PENDING', pending: true }]),
           ],
         }],
       }));
@@ -60,7 +69,7 @@ describe('daily import job', () => {
 
     const first = await run('node', ['importer/import.mjs'], { env });
     expect(first.stdout).toContain('Connected to SimpleFIN');
-    expect(first.stdout).toContain('Fetched 1 posted and 1 pending transactions from 1 accounts');
+    expect(first.stdout).toContain('Fetched 2 posted and 1 pending transactions from 1 accounts');
     expect(first.stdout).toContain('SimpleFIN notice: Chase: please reauthenticate soon');
     expect(first.stdout).not.toMatch(/secret|user1|STARBUCKS|127\.0\.0\.1/);
     expect(lastAuth).toBe(`Basic ${Buffer.from('user1:secret+pw').toString('base64')}`);
@@ -68,18 +77,39 @@ describe('daily import job', () => {
     const access = readFileSync(join(dir, 'config/simplefin-access.enc.json'), 'utf8');
     expect(access).not.toContain('secret');
 
-    const files = readdirSync(join(dir, 'inbox'));
-    expect(files).toHaveLength(1);
-    const sealed = JSON.parse(readFileSync(join(dir, 'inbox', files[0]), 'utf8'));
-    const payload = await openImport(sealed, [key]) as { transactions: Array<{ id: string }> };
-    expect(payload.transactions.map((t) => t.id)).toEqual(['T1', 'T2']);
+    const files = () => readdirSync(join(dir, 'inbox')).sort();
+    const newest = async () => {
+      const sealed = JSON.parse(readFileSync(join(dir, 'inbox', files().at(-1)!), 'utf8'));
+      return (await openImport(sealed, [key]) as { transactions: Array<{ id: string }> }).transactions.map((t) => t.id);
+    };
+    expect(files()).toHaveLength(1);
+    expect(await newest()).toEqual(['T0', 'T1', 'T2']);
+
+    // Far enough back for a card that was just added or connected again, and the first time three months more.
+    const days = (name: string) => asked.map((q) => (q.has(name) ? Math.round((Date.now() / 1000 - Number(q.get(name))) / 86400) : null));
+    expect(days('start-date')).toEqual([45, 133]);
+    expect(days('end-date')).toEqual([null, 44]);
 
     // Second run reuses the stored access (the setup token is single-use).
+    asked = [];
     const second = await run('node', ['importer/import.mjs'], { env });
     expect(second.stdout).not.toContain('Connected to SimpleFIN');
     expect(claims).toBe(1);
-    // Far enough back for a card that was just added or connected again.
-    expect(Math.round((Date.now() / 1000 - since) / 86400)).toBe(45);
+    expect(days('start-date')).toEqual([45]);
+    expect(await newest()).toEqual(['T1', 'T2']);
+
+    // Once a month it looks back again. When that fails, the rest still arrives, and the next run tries again.
+    const noted = join(dir, 'config/last-full-fetch.json');
+    writeFileSync(noted, JSON.stringify({ at: '2026-09-30T23:17:00.000Z' }));
+    busy = true;
+    const third = await run('node', ['importer/import.mjs'], { env });
+    expect(third.stdout).toContain('Older transactions could not be fetched');
+    expect(await newest()).toEqual(['T1', 'T2']);
+    busy = false;
+    await run('node', ['importer/import.mjs'], { env });
+    expect(await newest()).toEqual(['T0', 'T1', 'T2']);
+    expect(files()).toHaveLength(4);
+    expect(JSON.parse(readFileSync(noted, 'utf8')).at.slice(0, 7)).toBe(new Date().toISOString().slice(0, 7));
   });
 
   it('waits politely until the app has published its key', async () => {

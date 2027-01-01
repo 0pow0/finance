@@ -25,7 +25,7 @@ function why(s: Suspect): string {
     case 'unlisted': return 'The bank no longer lists it';
     case 'by hand': return 'Added by hand, not from the bank';
     case 'twice': return `Same store and amount as on ${shortDate(s.like!.date)}`;
-    case 'amount': return 'Exactly the amount that is off';
+    case 'amount': return `Same amount as ${s.like!.payee || s.like!.narration} on ${shortDate(s.like!.date)}`;
   }
 }
 

@@ -54,7 +54,7 @@ export function takeApart(ledger: Ledger, card: string, feed: string): Ledger {
   const part = both?.parts?.[feed];
   // Without a balance for each, the next import sets both, and what was owed before.
   if (!both || !part) return { ...setOpening(l, card, 0), bankBalances: balances };
-  const { matched: _matched, parts, deleted = [], ...same } = both;
+  const { matched: _matched, trial: _trial, late: _late, parts, deleted = [], ...same } = both;
   const { amount, pending } = bankSays(l, card)!;
   const rest = Object.fromEntries(Object.entries(parts!).filter(([id]) => id !== feed));
   l = {

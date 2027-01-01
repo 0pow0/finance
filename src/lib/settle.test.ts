@@ -376,6 +376,7 @@ describe('a card that is off', () => {
     const { bank, l: before } = start();
     const gone = purchases(before)[7];
     let l = settleBooks(deleteTransaction(before, gone.id));
+    expect(cardBalances(l).filter((c) => c.bank!.status === 'mismatch')).toHaveLength(1);
     l = read(l, bank.file(D(22), 30));
     const off = cardBalances(l).find((c) => c.bank!.status === 'mismatch')!;
     expectOff(l, [off.account.label]);
@@ -384,6 +385,16 @@ describe('a card that is off', () => {
     l = read(putBack(l, off.account.name, first.item!), bank.file(D(23), 30));
     expectOff(l, []);
     expect(purchases(l)).toHaveLength(40);
+  });
+
+  it('does not suspect a purchase only because its amount is what the card is off by', () => {
+    const { bank, l: before } = start();
+    shop(bank, 'freedom', 21, 32);
+    const l = read(before, bank.file(D(31)));
+    bank.owed.freedom -= bank.bought.at(-5)!.cents;
+    const off = read(l, bank.file(D(32)));
+    expectOff(off, ['Chase Freedom']);
+    expect(suspects(off, cardBalances(off).find((c) => c.bank!.status === 'mismatch')!)).toEqual([]);
   });
 
   it('puts an amount that was changed back to the bank\'s', () => {
@@ -467,6 +478,115 @@ describe('a card that is off', () => {
     l = read(l, bank.file(D(22), 45));
     expectOff(l, []);
     expect(purchases(l)).toHaveLength(40);
+  });
+});
+
+describe('a balance that is ahead of what the bank lists', () => {
+  type Row = ImportPayload['transactions'][number];
+  function start(days = 20) {
+    const bank = new FakeBank([conn('a', 'freedom', 'Chase Freedom (1234)')], { freedom: 7700 });
+    for (let n = 1; n <= days; n++) bank.buy('freedom', D(n), 10 + n ** 3 * 0.17, SHOPS[n % SHOPS.length], D(n + 1));
+    return bank;
+  }
+  /** The file without some purchases, though its balance counts them. */
+  const without = (file: ImportPayload, missing: (t: Row) => boolean) => ({ ...file, transactions: file.transactions.filter((t) => !missing(t)) });
+  const opening = (l: Ledger) => l.transactions.find((t) => t.payee === 'Starting balance')?.postings[0].amount;
+  const status = (l: Ledger) => cardBalances(l)[0].bank!.status;
+  const owed = (bank: FakeBank, n: number) => bank.balance('freedom', D(n)) / 100;
+  const pay = (bank: FakeBank, n: number, dollars: number) => bank.buy('freedom', D(n), -dollars, 'Payment Thank You-Mobile');
+  /** As older versions left it: they didn't note how the starting balance came about. */
+  const older = (l: Ledger): Ledger => ({
+    ...l, bankBalances: Object.fromEntries(Object.entries(l.bankBalances!).map(([k, { matched: _m, trial: _t, ...b }]) => [k, b])),
+  });
+
+  it('on the first day: the starting balance is put right when the bank lists the rest', () => {
+    const bank = start();
+    let l = read(newLedger(START), without(bank.file(D(10), 30), (t) => t.id === 'a-t8' || t.id === 'a-t9'));
+    expect(opening(l)).toBeLessThan(-7700);
+    for (let n = 11; n <= 24; n++) {
+      l = read(l, n < 13 ? without(bank.file(D(n)), (t) => t.id === 'a-t8') : bank.file(D(n)));
+      expect(status(l)).toBe('match');
+    }
+    expect(opening(l)).toBe(-7700);
+    expect(purchases(l)).toHaveLength(20);
+    expectOff(l, []);
+  });
+
+  it('every day: the card matches all the time, and the starting balance is right once a day is quiet', () => {
+    const bank = start();
+    const today = (n: number) => without(bank.file(D(n)), (t) => !t.pending && t.posted === Date.parse(`${D(n)}T18:00:00Z`) / 1000);
+    let l = read(newLedger(START), today(10));
+    for (let n = 11; n <= 32; n++) {
+      l = read(l, today(n));
+      expect(status(l)).toBe('match');
+    }
+    expect(opening(l)).toBe(-7700);
+    expect(purchases(l)).toHaveLength(20);
+    expect(Object.values(l.bankBalances!)[0]).toMatchObject({ matched: { on: D(32) } });
+  });
+
+  it('because it counts what is pending: the starting balance is put right on the next day', () => {
+    const bank = start();
+    bank.countsPending = true;
+    let l = read(newLedger(START), bank.file(D(10), 30));
+    for (let n = 11; n <= 24; n++) {
+      l = read(l, bank.file(D(n)));
+      expect(opening(l)).toBe(-7700);
+      expect(status(l)).toBe(n <= 20 ? 'pending' : 'match');
+    }
+    expectOff(l, []);
+  });
+
+  /** An older version set the starting balance while a purchase was missing. On days 20 and 50 the statement is paid. */
+  function payer(change: (bank: FakeBank) => void = () => undefined) {
+    const bank = start(55);
+    pay(bank, 20, owed(bank, 14));
+    pay(bank, 50, owed(bank, 44) - 12.34);
+    bank.buy('freedom', D(47), -12.34, 'TARGET 00012'); // a refund after the statement
+    change(bank);
+    const l = older(read(newLedger(START), without(bank.file(D(25), 30), (t) => t.id === 'a-t24')));
+    return { bank, l: read(l, bank.file(D(32)), bank.file(D(40)), bank.file(D(48))) };
+  }
+
+  it('on a card from an older version: once two payments show it, the starting balance is put right', () => {
+    const { bank, l: before } = payer();
+    expectOff(before, ['Chase Freedom']);
+    expect(questions(before, cardBalances(before)).map((q) => q.kind)).toEqual(['off']);
+    const l = read(before, bank.file(D(56)));
+    expectOff(l, []);
+    expect(opening(l)).toBe(-7700);
+    expect(purchases(l)).toHaveLength(bank.bought.length);
+  });
+
+  it('on a card from an older version: it asks when something you entered may be why, or when the payments disagree', () => {
+    const { bank, l: before } = payer();
+    const typed = simpleTxn({ date: D(5), payee: 'Present', amount: 500, card: cardBalances(before)[0].account.name, category: 'Expenses:Shopping' });
+    expectOff(read(upsertTransaction(before, typed), bank.file(D(56))), ['Chase Freedom']);
+    const between = { ...purchases(before)[22], id: 'between', externalId: 'simplefin:a:gone' };
+    expectOff(read(upsertTransaction(before, between), bank.file(D(56))), ['Chase Freedom']);
+  });
+
+  it('a purchase that was listed much later, or a refund, was in the balance all along', () => {
+    const bank = start(50);
+    bank.buy('freedom', D(6), -184.5, 'REI #41 REFUND');
+    const refund = bank.bought.at(-1)!.id;
+    const hidden = (n: number, days = 10) => without(bank.file(D(n), days), (t) => t.id === `a-${refund}`);
+    let l = read(newLedger(START), hidden(20, 30), hidden(25), hidden(30), hidden(35));
+    expectOff(l, []);
+    expect(opening(l)).toBe(-7700 + 18450);
+    l = read(l, bank.file(D(38), 45));
+    expectOff(l, []);
+    expect(opening(l)).toBe(-7700);
+    expect(purchases(l)).toHaveLength(38);
+  });
+
+  it('a purchase that was listed much later is asked about when it looks like one that is here already', () => {
+    const bank = start(50);
+    const before = read(newLedger(START), bank.file(D(20), 30), bank.file(D(25)), bank.file(D(30)), bank.file(D(35)));
+    const file = bank.file(D(38), 45);
+    const l = read(before, { ...file, transactions: [...file.transactions, { ...file.transactions.find((t) => t.id === 'a-t8')!, id: 'a-again' }] });
+    expectOff(l, ['Chase Freedom']);
+    expect(suspects(l, cardBalances(l)[0])).toMatchObject([{ kind: 'twice', fixes: true, txn: { externalId: 'simplefin:a:a-again' } }]);
   });
 });
 

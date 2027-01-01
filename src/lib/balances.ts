@@ -6,7 +6,7 @@ import { addDays, todayISO } from './dates';
 import { on, waiting } from './doubles';
 import {
   ADJUSTMENT_ACCOUNT, OPENING_ACCOUNT, deleteTransaction, isCard, newId, upsertTransaction,
-  type Account, type Ledger, type Transaction,
+  type Account, type BankBalance, type Ledger, type Transaction,
 } from './ledger';
 import type { Cents } from './money';
 
@@ -116,17 +116,28 @@ export function setOpening(ledger: Ledger, card: string, amount: Cents): Ledger 
   });
 }
 
+/** Days that a bank's balance may be ahead of what it lists. */
+const AHEAD = 7;
+
+/** For a card whose starting balance was just set from this report. */
+export const onTrial = (bb: BankBalance): BankBalance =>
+  ({ ...bb, trial: { at: bb.fetchedAt, until: addDays(bb.asOf, AHEAD), pending: bb.pending } });
+
+/** Set the starting balance so that the card matches what the bank says now. */
+export function restart(ledger: Ledger, { account: { name: card }, bank }: CardBalance): Ledger {
+  const opening = ledger.transactions.find((t) => t.externalId === `opening:${card}`);
+  const l = setOpening(ledger, card, (opening ? on(card, opening) : 0) - bank!.difference);
+  return { ...l, bankBalances: { ...l.bankBalances, [card]: onTrial(l.bankBalances![card]) } };
+}
+
 /**
  * Take the bank's number when nothing explains the difference. On a card that never matched, what was owed
  * before the first import was wrong; on one that did, the difference is booked as a "Balance adjustment".
  */
 export function adjustToBank(ledger: Ledger, card: CardBalance): Ledger {
   if (!card.bank || card.bank.difference === 0) return ledger;
+  if (!ledger.bankBalances?.[card.account.name]?.matched) return restart(ledger, card);
   const amount = -card.bank.difference; // ledger sign: owing more is negative
-  if (!ledger.bankBalances?.[card.account.name]?.matched) {
-    const opening = ledger.transactions.find((t) => t.externalId === `opening:${card.account.name}`);
-    return setOpening(ledger, card.account.name, amount + (opening ? on(card.account.name, opening) : 0));
-  }
   const t: Transaction = {
     id: newId(),
     date: card.bank.asOf,

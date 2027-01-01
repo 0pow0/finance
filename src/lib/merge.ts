@@ -91,7 +91,8 @@ export function mergeLedgers(a: Ledger, b: Ledger): Ledger {
       const cur = bankBalances[acct];
       const best = !cur || bal.fetchedAt > cur.fetchedAt || (bal.fetchedAt === cur.fetchedAt && JSON.stringify(bal) > JSON.stringify(cur)) ? bal : cur;
       const matched = [cur?.matched, bal.matched].filter((m) => !!m).sort((x, y) => x.on.localeCompare(y.on) || x.from.localeCompare(y.from)).pop();
-      bankBalances[acct] = matched ? { ...best, matched } : best;
+      const { trial, ...rest } = best;
+      bankBalances[acct] = { ...rest, ...(matched ? { matched } : trial ? { trial } : {}) };
     }
   }
   if (Object.keys(bankBalances).length) merged.bankBalances = bankBalances;

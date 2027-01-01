@@ -99,6 +99,11 @@ export interface BankBalance {
   parts?: Record<string, { amount: Cents; pending: Cents }>;
   /** The last day the ledger matched the bank, and the card's first entry at that time. */
   matched?: { on: string; from: string };
+  /** Before that, a trial. The starting balance was set from a report that may have been ahead of the bank's list
+   *  through `until`, or have counted what was `pending`. `at` is the last report that the card matched. */
+  trial?: { at: string; until: string; pending: Cents };
+  /** What the bank listed only after the card had matched, though it is from well before (ids here). */
+  late?: string[];
   /** Transactions from the bank (their ids here) that it doesn't list any more. */
   unlisted?: string[];
   /** Transactions the bank lists that were deleted here. */

@@ -5,8 +5,9 @@ import {
   OPENING_ACCOUNT, isCard, isCategory, newId, nowISO, toAccountComponent,
   type BankBalance, type DeletedItem, type ImportAccount, type Ledger, type PendingCharge, type Transaction,
 } from './ledger';
+import { onTrial } from './balances';
 import { bankName, boughtOn, differ, guessOwners, inCommon, keptApart, mergeCards, sameBankCard, sameText, shortBank, untangle } from './cards';
-import { bankIds, feedOf, itemNames, matchListed, on, waiting, type Listed } from './doubles';
+import { NEAR, bankIds, feedOf, itemNames, matchListed, on, waiting, type Listed } from './doubles';
 import { parseCents } from './money';
 import { FALLBACK, classify, learnHistory, payeeKey, type History } from './classify';
 
@@ -410,10 +411,14 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
         ...(prev?.deleted ?? []).filter((d) => d.date <= start && !listedNow.has(d.externalId)),
         ...deleted.filter((d) => d.card === target).map(({ card: _, ...d }) => d),
       ];
+      const before = prev?.matched && addDays(prev.matched.on, -NEAR);
+      const late = [...(prev?.late ?? []), ...added.filter((t) => before && t.posted && t.posted < before && on(target, t) !== 0).map((t) => t.id)];
       bankBalances[target] = {
         ...balance,
         ...(Object.keys(parts).length > 1 ? { parts } : {}),
         ...(prev?.matched ? { matched: prev.matched } : {}),
+        ...(prev?.trial ? { trial: prev.trial } : {}),
+        ...(late.length ? { late } : {}),
         ...(unlisted.length ? { unlisted } : {}),
         ...(missing.length ? { deleted: missing } : {}),
       };
@@ -421,9 +426,10 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
     // The starting balance is set once: the first time the bank reports this card's balance. Older versions of the
     // app could lose it by putting two cards together.
     const openingId = `opening:${target}`;
-    const lost = dropped.has(openingId) && !prev?.matched;
+    const lost = dropped.has(openingId) && !prev?.matched && !prev?.trial;
     if ((prev && !lost) || taken.has(openingId)) continue;
     taken.add(openingId);
+    bankBalances[target] = onTrial(bankBalances[target]);
     const early = new Set(waiting({ ...ledger, transactions: allTxns, pendingCharges, bankBalances }, target));
     const onCard = allTxns.filter((t) => on(target, t) !== 0);
     const sum = onCard.filter((t) => t.date <= asOf && !early.has(t)).reduce((s, t) => s + on(target, t), 0);

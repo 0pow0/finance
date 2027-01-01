@@ -36,8 +36,8 @@ describe('card balances', () => {
     ]);
     expect(chase(ledger)).toMatchObject({ owed: 110000, bank: { owed: 110000, status: 'match', difference: 0 } });
 
-    // Next day: new purchase arrives, bank agrees.
-    ledger = applyImport(ledger, payload('2026-10-09T11:00:00Z', '-1125.00', [t1, t2, t3])).ledger;
+    // A week later: new purchase arrives, bank agrees.
+    ledger = settleBooks(applyImport(ledger, payload('2026-10-14T11:00:00Z', '-1125.00', [t1, t2, t3])).ledger);
     expect(chase(ledger).bank!.status).toBe('match');
     expect(ledger.transactions.filter((t) => t.payee === 'Starting balance')).toHaveLength(1);
 
@@ -77,8 +77,8 @@ describe('card balances', () => {
 
 describe('two purchases that look exactly alike', () => {
   const coffee = (id: string) => ({ id, account: 'c1', posted: unix('2026-10-09'), amount: '-6.75', description: 'BLUE BOTTLE COFFEE' });
-  const first = settleBooks(applyImport(newLedger('2026-10-01'), payload('2026-10-03T18:00:00Z', '-40.00', [t1])).ledger);
-  const next = (balance: string) => settleBooks(applyImport(first, payload('2026-10-10T18:00:00Z', balance, [t1, coffee('x'), coffee('y')])).ledger);
+  const first = ['2026-10-03', '2026-10-11'].reduce((l, day) => settleBooks(applyImport(l, payload(`${day}T18:00:00Z`, '-40.00', [t1])).ledger), newLedger('2026-10-01'));
+  const next = (balance: string) => settleBooks(applyImport(first, payload('2026-10-12T18:00:00Z', balance, [t1, coffee('x'), coffee('y')])).ledger);
   const alike = (l: ReturnType<typeof next>) => [...lookAlikes(l, cardBalances(l))].map(([id, a]) => [l.transactions.find((t) => t.id === id)!.externalId, a]);
 
   it('are real when the card matches the bank, and look like a mistake when it does not', () => {

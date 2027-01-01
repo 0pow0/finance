@@ -2,7 +2,7 @@
 // put right only when the card then matches to the cent. Otherwise nothing is touched, and `suspects` says
 // where to look. What you entered yourself is never taken out without asking.
 
-import { cardBalances, setOpening, type CardBalance } from './balances';
+import { cardBalances, restart, setOpening, type CardBalance } from './balances';
 import { mergeCertain, untangle } from './cards';
 import { addDays } from './dates';
 import { NEAR, byHand, dropDoubles, feedOf, itemNames, on, waiting } from './doubles';
@@ -41,35 +41,89 @@ function counted(ledger: Ledger, card: string, asOf: string) {
 /** Bring a ledger that just took in new bank data in line with the bank. Running it again changes nothing. */
 export function settleBooks(ledger: Ledger): Ledger {
   let l = dropDoubles(mergeCertain(dropDoubles(untangle(ledger))));
-  for (const { account: { name: card }, bank } of cardBalances(l)) {
-    if (bank?.status === 'mismatch') l = settleCard(l, card, bank, ledger.transactions.filter((t) => t.externalId === `opening:${card}`));
+  for (const c of cardBalances(l)) {
+    if (c.bank?.status === 'mismatch') l = settleCard(l, c, ledger.transactions.filter((t) => t.externalId === `opening:${c.account.name}`));
   }
   return markMatched(l);
 }
 
-function settleCard(ledger: Ledger, card: string, check: Check, openings: Transaction[]): Ledger {
+function settleCard(ledger: Ledger, c: CardBalance, openings: Transaction[]): Ledger {
+  const card = c.account.name;
+  const check = c.bank!;
   const { bank, opening, ...doubtful } = counted(ledger, card, check.asOf);
+  const bb = ledger.bankBalances![card];
+  const { matched, trial, late } = bb;
+  const start = opening ? on(card, opening) : 0;
   // Two phones that each read a first file set their own starting balance. The right one goes with the older file.
-  const other = openings.find((t) => t.id !== opening?.id && fits(check, (opening ? on(card, opening) : 0) - on(card, t)));
+  const other = openings.find((t) => t.id !== opening?.id && fits(check, start - on(card, t)));
   if (other) return setOpening(ledger, card, on(card, other));
+  // The bank counts what is pending, so the balance that the starting balance was set from had it already.
+  if (trial?.pending && fits(check, trial.pending)) {
+    const l = setOpening(ledger, card, start - trial.pending);
+    return { ...l, bankBalances: { ...l.bankBalances, [card]: { ...bb, trial: { ...trial, pending: 0 } } } };
+  }
   const groups = [...doubtful.adjusted.slice(-6).map((t) => [t]), doubtful.unlisted].filter((g) => g.length);
   const choices = Array.from({ length: 1 << groups.length }, (_, m) => groups.filter((_g, i) => (m >> i) & 1).flat())
     .sort((a, b) => a.length - b.length);
   const without = (drop: Transaction[]) => drop.reduce((l, t) => deleteTransaction(l, t.id), ledger);
   for (const drop of choices) if (fits(check, sum(card, drop))) return without(drop);
   // Older purchases that came in later were part of the starting balance already.
-  const since = ledger.bankBalances?.[card]?.matched?.from ?? (opening && addDays(opening.date, 1));
+  const begin = matched?.from ?? (opening && addDays(opening.date, 1));
   for (const drop of choices) {
-    const older = earliest(bank.filter((t) => !drop.includes(t)), card, since, (moved) => fits(check, sum(card, drop) + moved));
-    if (older) return setOpening(without(drop), card, (opening ? on(card, opening) : 0) - sum(card, older));
+    const older = earliest(bank.filter((t) => !drop.includes(t)), card, begin, (moved) => fits(check, sum(card, drop) + moved));
+    if (older) return setOpening(without(drop), card, start - sum(card, older));
   }
   // Two cards were put together, and the later one's starting balance was kept: it includes what the other had before.
   for (const feed of new Set(bank.map((t) => feedOf(t.externalId)))) {
-    const first = bank.filter((t) => feedOf(t.externalId) === feed).map((t) => t.date).sort()[0];
-    const older = bank.filter((t) => feedOf(t.externalId) !== feed && t.date <= addDays(first, NEAR));
-    if (older.length && fits(check, sum(card, older))) return setOpening(ledger, card, (opening ? on(card, opening) : 0) - sum(card, older));
+    const day = bank.filter((t) => feedOf(t.externalId) === feed).map((t) => t.date).sort()[0];
+    const older = bank.filter((t) => feedOf(t.externalId) !== feed && t.date <= addDays(day, NEAR));
+    if (older.length && fits(check, sum(card, older))) return setOpening(ledger, card, start - sum(card, older));
   }
-  return ledger;
+  // What the bank listed only after the card had matched was in its balance all along, unless it is here twice.
+  const behind = bank.filter((t) => late?.includes(t.id));
+  if (behind.length && fits(check, sum(card, behind)) && !behind.some((t) => alike(card, t, bank).length)) return setOpening(ledger, card, start - sum(card, behind));
+  // On trial, the starting balance follows the bank: its balance may have been ahead of its list. But if the bank sent
+  // nothing new since the card matched, something was changed here. On an older card, your payments may tell.
+  const since = trial ? (bb.fetchedAt > trial.at ? check.asOf : undefined) : matched ? undefined : offSince(ledger, c);
+  return since && !explained(ledger, c, since) ? restart(ledger, c) : ledger;
+}
+
+/** The bank's other entries with the same amount within a few days of one. */
+const alike = (card: string, t: Transaction, bank: Transaction[]) => bank.filter((x) =>
+  x !== t && on(card, x) === on(card, t) && x.date >= addDays(t.date, -NEAR) && x.date <= addDays(t.date, NEAR));
+
+/** Whether something on a card through `day` may be why it is off. Then the app asks. */
+function explained(ledger: Ledger, c: CardBalance, day: string): boolean {
+  const list = suspects(ledger, c).filter((s) => (s.item ?? s.txn!).date <= day);
+  return list.some((s) => s.fixes || ['deleted', 'adjustment', 'by hand'].includes(s.kind)) || together(c, list).length > 0;
+}
+
+/**
+ * The day since when a card has been off by what it is off now, as your payments tell. People pay what the bank
+ * says they owe at the end of a statement, less what came back since. With the difference, two payments or more
+ * have to be that to the cent, and none may be it without.
+ */
+function offSince(ledger: Ledger, c: CardBalance): string | undefined {
+  const card = c.account.name;
+  const early = new Set(waiting(ledger, card));
+  const entries = ledger.transactions.filter((t) => !early.has(t) && on(card, t) !== 0);
+  const begin = entries.map((t) => t.date).sort()[0];
+  const statement = (payment: Transaction, off: Cents): string | undefined => {
+    for (let day = addDays(payment.date, -45); day < payment.date; day = addDays(day, 1)) {
+      if (day < begin) continue;
+      const owed = off - sum(card, entries.filter((t) => t.date <= day));
+      const back = sum(card, entries.filter((t) => t.date > day && t.date < payment.date && on(card, t) > 0));
+      if (owed - back === on(card, payment)) return day;
+    }
+    return undefined;
+  };
+  const days: string[] = [];
+  for (const t of entries.filter((x) => on(card, x) > 0 && x.postings.some((p) => p.account.startsWith('Assets:')))) {
+    const [off, even] = [c.bank!.difference, 0].map((x) => statement(t, x));
+    if (even && !off) return undefined; // the card was right then
+    if (off && !even) days.push(off);
+  }
+  return days.length > 1 ? days.sort()[0] : undefined;
 }
 
 /** The earliest entries (whole days, all before `since`) if the card matches once they are part of its starting balance. */
@@ -91,13 +145,17 @@ function earliest(bank: Transaction[], card: string, since: string | undefined, 
 function markMatched(ledger: Ledger): Ledger {
   const balances = { ...ledger.bankBalances };
   let changed = false;
-  for (const { account, bank } of cardBalances(ledger)) {
+  for (const { account: { name: card }, bank } of cardBalances(ledger)) {
     if (!bank || bank.status === 'mismatch') continue;
-    const from = ledger.transactions.filter((t) => on(account.name, t) !== 0 && !t.externalId?.startsWith('opening:'))
+    const { trial, late, ...rest } = balances[card];
+    // A starting balance on trial was made to fit. That it still does proves nothing until the bank has listed all it may have counted.
+    const open = trial && (bank.asOf <= trial.until || (trial.pending !== 0 && trial.pending === -bank.pending));
+    const from = ledger.transactions.filter((t) => on(card, t) !== 0 && !t.externalId?.startsWith('opening:'))
       .map((t) => t.date).sort()[0] ?? bank.asOf;
-    const old = balances[account.name].matched;
-    if (old && old.on >= bank.asOf && old.from === from) continue;
-    balances[account.name] = { ...balances[account.name], matched: { on: bank.asOf, from } };
+    const old = rest.matched;
+    const same = old && old.on >= bank.asOf && old.from === from;
+    if (!late && (open ? trial.at === rest.fetchedAt : same && !trial)) continue;
+    balances[card] = { ...rest, ...(open ? { trial: { ...trial, at: rest.fetchedAt } } : { matched: same ? old : { on: bank.asOf, from } }) };
     changed = true;
   }
   return changed ? { ...ledger, bankBalances: balances } : ledger;
@@ -108,7 +166,7 @@ export interface Suspect {
   kind: 'deleted' | 'adjustment' | 'unlisted' | 'by hand' | 'twice' | 'amount';
   /** What to take out. */
   txn?: Transaction;
-  /** For 'twice': the other one. */
+  /** For 'twice' and 'amount': the other one. */
   like?: Transaction;
   /** For 'deleted': what to put back. */
   item?: DeletedItem;
@@ -134,16 +192,19 @@ export function suspects(ledger: Ledger, c: CardBalance): Suspect[] {
   adjusted.forEach((t) => add('adjustment', t));
   unlisted.forEach((t) => add('unlisted', t));
   hand.forEach((t) => add('by hand', t));
-  // The same store and amount within a few days. Since the card last matched, or else anywhere.
-  const matched = ledger.bankBalances?.[card]?.matched?.on;
-  const recent = bank.filter((t) => !matched || (t.posted ?? t.date) >= addDays(matched, -5)).sort((a, b) => a.date.localeCompare(b.date));
-  recent.forEach((t, i) => {
+  // The same amount twice within a few days: at one store, or else if it is just what the card is off by.
+  // Since the card last matched, or else anywhere.
+  const { matched, late = [] } = ledger.bankBalances?.[card] ?? {};
+  const isLate = (t: Transaction) => Number(late.includes(t.id));
+  const all = [...bank].sort((a, b) => isLate(a) - isLate(b) || a.date.localeCompare(b.date));
+  all.forEach((t, i) => {
+    if (matched && !isLate(t) && (t.posted ?? t.date) < addDays(matched.on, -NEAR)) return;
     const names = itemNames(t.payee, t.narration);
-    const like = recent.slice(0, i).reverse().find((x) => on(card, x) === on(card, t) && x.date >= addDays(t.date, -5)
-      && !listed.has(x) && itemNames(x.payee, x.narration).some((n) => names.includes(n)));
+    const near = alike(card, t, all.slice(0, i).reverse()).filter((x) => !listed.has(x));
+    const like = near.find((x) => itemNames(x.payee, x.narration).some((n) => names.includes(n)));
     if (like) add('twice', t, like);
+    else if (near.length && fits(check, on(card, t))) add('amount', t, near[0]);
   });
-  bank.filter((t) => fits(check, on(card, t))).forEach((t) => add('amount', t));
   return out.sort((a, b) => Number(b.fixes) - Number(a.fixes));
 }
 

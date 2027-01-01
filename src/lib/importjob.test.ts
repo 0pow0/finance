@@ -13,6 +13,7 @@ let server: Server;
 let port = 0;
 let claims = 0;
 let lastAuth = '';
+let since = 0;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -24,6 +25,7 @@ beforeAll(async () => {
     }
     if (req.url?.startsWith('/simplefin/accounts')) {
       lastAuth = req.headers.authorization ?? '';
+      since = Number(new URL(req.url, 'http://x').searchParams.get('start-date'));
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({
         errors: ['Chase: please reauthenticate soon'],
@@ -76,6 +78,8 @@ describe('daily import job', () => {
     const second = await run('node', ['importer/import.mjs'], { env });
     expect(second.stdout).not.toContain('Connected to SimpleFIN');
     expect(claims).toBe(1);
+    // Far enough back for a card that was just added or connected again.
+    expect(Math.round((Date.now() / 1000 - since) / 86400)).toBe(45);
   });
 
   it('waits politely until the app has published its key', async () => {

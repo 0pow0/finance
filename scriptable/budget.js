@@ -4,9 +4,10 @@
 // 这些只存在这台 iPhone 的钥匙串里，脚本里没有任何账号信息。
 
 const K = { url: "bm_simplefin_access", skip: "bm_skip", budget: "bm_budget" };
+const DAYS_BACK = 45;              // 只算本月，但多读几天，才认得出哪两个账户是同一张卡
 const CACHE_MIN = 90;              // SimpleFIN 每个 token 一天约 24 次请求，90 分钟一次足够
 const GREEN = new Color("#03642B"), WELL = new Color("#FFFFFF", 0.22), YELLOW = new Color("#EFDD71"), CORAL = new Color("#FF9E80"), WHITE = Color.white(), GRAY = new Color("#FFFFFF", 0.75);
-const fm = FileManager.local(), CACHE = fm.joinPath(fm.documentsDirectory(), "bm_cache2.json");
+const fm = FileManager.local(), CACHE = fm.joinPath(fm.documentsDirectory(), "bm_cache3.json");
 const money = v => (v < 0 ? "-" : "") + "$" + Math.round(Math.abs(v)).toLocaleString("en-US");
 const now = new Date(), monthStart = new Date(now.getFullYear(), now.getMonth(), 1), monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1), monthKey = now.getFullYear() * 12 + now.getMonth();
 const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -74,20 +75,67 @@ async function chooseAccounts() {
 // ==== 计算规则：和账本完全一样，改这里必须同时改账本（finance 仓库的 bankview.test.ts 会检查） ====
 const PAYMENT = /payment|autopay|thank you|pymt|online transfer/i;  // 还卡款不算花销
 const NOT_A_CARD = /checking|chk\b|ckg\b|savings|\bsav\b|money market|\bmma\b|brokerage|invest|retire|\bira\b|401|\bhsa\b|\bcd\b|certificate|deposit|mortgage|auto loan|student loan/i;
+const BANKS = ["chase", "american express", "amex", "citi", "capital one", "discover", "wells fargo", "bank of america", "us bank", "barclays", "apple card"];
+const cents = s => Math.round(parseFloat(s) * 100) || 0;            // 都用美分算，最后再除以 100
+const day = t => new Date(t * 1000).setHours(0, 0, 0, 0);
+const loginOf = acc => String((acc.org || {}).name ?? (acc.org || {}).domain ?? "");
+const digitsOf = acc => ((acc.name || "").match(/(?:^|\D)(\d{4,5})\)?\s*$/) || [])[1];   // 卡号后几位
+const boughtOn = t => day(+t.transacted_at || +t.posted), postedOn = t => day(+t.posted || +t.transacted_at);
+const postedOf = acc => (acc.transactions || []).filter(t => !t.pending && cents(t.amount));
 function isCardAccount(acc) { return (acc.currency || "USD") === "USD" && !NOT_A_CARD.test(acc.name || ""); }
+function bankOf(acc) {
+  const login = loginOf(acc).toLowerCase(), known = BANKS.find(b => login.includes(b));
+  return known ? known.replace("amex", "american express") : login.replace(/\b(bank|n\.?a\.?|card services|financial|credit card)\b/g, "").trim().split(/\s+/)[0];
+}
+// xs 里有、ys 里没有的交易。购买日、入账日、金额都一样，就是同一笔；一样的两笔还是两笔
+function missing(xs, ys) {
+  const key = t => [boughtOn(t), postedOn(t), cents(t.amount)].join("|"), left = {};
+  for (const y of ys) left[key(y)] = (left[key(y)] || 0) + 1;
+  return xs.filter(x => !(left[key(x)]-- > 0));
+}
+// 两个账户其实是同一张卡：重新连接过，或者同一个登录连了两遍。只比两边都有交易的那段日子
+function isSameCard(x, y) {
+  if (bankOf(x) !== bankOf(y)) return false;
+  const lists = [x, y].map(postedOf), days = lists.map(l => l.map(postedOn));
+  const from = Math.max(...days.map(d => Math.min(...d))), to = Math.min(...days.map(d => Math.max(...d)));
+  const most = Math.max(...days.map(d => d.filter(t => t >= from && t <= to).length)), same = lists[0].length - missing(...lists).length;
+  const [name, other] = [x, y].map(acc => (acc.name || "").trim().toLowerCase()), number = !!digitsOf(x) && digitsOf(x) === digitsOf(y);
+  const sameBalance = !!cents(x.balance) && cents(x.balance) === cents(y.balance);
+  return (number && same >= most * 0.6) || (same >= 5 && same >= most * 0.9) || ((number || name === other) && same === most && same >= (sameBalance ? 1 : 3));
+}
+// 每张卡一组，数据最新的连接排最前
+function cardsOf(accounts) {
+  let cards = [];
+  for (const acc of accounts) {
+    const its = cards.filter(c => c.some(x => isSameCard(x, acc)));
+    cards = [...cards.filter(c => !its.includes(c)), [...its.flat(), acc]];
+  }
+  const asOf = acc => +acc["balance-date"] || Date.now() / 1000;
+  return cards.map(c => c.sort((a, b) => asOf(b) - asOf(a)));
+}
+// 一张卡的交易：以最新的连接为准，旧连接只补上它没有的已入账交易
+function txnsOf([newest, ...older]) {
+  return older.reduce((all, acc) => [...all, ...missing(postedOf(acc), all.filter(t => !t.pending))], newest.transactions || []);
+}
 function summarize(data, skip, monthStart, monthEnd) {
-  const cards = {}; let spent = 0, pending = 0, n = 0;   // 都用美分算，最后再除以 100
-  for (const acc of data.accounts) {
-    if (!isCardAccount(acc) || skip.includes(acc.id)) continue;
-    for (const t of acc.transactions || []) {
-      const spend = -Math.round(parseFloat(t.amount) * 100), when = new Date((+t.transacted_at || +t.posted || Date.now() / 1000) * 1000);
+  const rows = []; let spent = 0, pending = 0, n = 0;
+  for (const card of cardsOf(data.accounts.filter(acc => isCardAccount(acc) && !skip.includes(acc.id)))) {
+    const row = { name: card[0].name, login: loginOf(card[0]), spent: 0, n: 0 };
+    for (const t of txnsOf(card)) {
+      const spend = -cents(t.amount), when = new Date((+t.transacted_at || +t.posted || Date.now() / 1000) * 1000);
       if (!spend || when < monthStart || when >= monthEnd) continue;
       if (spend < 0 && PAYMENT.test((t.description || "") + " " + (t.payee || ""))) continue;
-      spent += spend; n++; cards[acc.name] = (cards[acc.name] || 0) + spend;   // 消费为正，退款为负
+      row.spent += spend; row.n++;   // 消费为正，退款为负
       if (t.pending) pending += spend;
     }
+    spent += row.spent; n += row.n; if (row.n) rows.push(row);
   }
-  return { spent: spent / 100, pending: pending / 100, n, cards: Object.entries(cards).map(([k, v]) => [k, v / 100]).sort((a, b) => b[1] - a[1]), warn: (data.errors || []).length > 0 };
+  // 两个人有同名的卡：前面加上两个银行登录名里不一样的字（多半是人名）
+  const words = r => r.login.split(/\s+/), title = r => {
+    const others = rows.filter(o => o !== r && o.name === r.name).flatMap(words);
+    return [others.length ? words(r).filter(x => !others.includes(x)).join(" ") : "", r.name].filter(Boolean).join(" · ");
+  };
+  return { spent: spent / 100, pending: pending / 100, n, cards: rows.map(r => [title(r), r.spent / 100]).sort((a, b) => b[1] - a[1]), warn: (data.errors || []).length > 0 };
 }
 // ==== 计算规则结束 ====
 
@@ -96,7 +144,7 @@ async function getData() {
   let cache = fm.fileExists(CACHE) ? JSON.parse(fm.readString(CACHE)) : null;
   const fresh = cache && cache.month === monthKey && Date.now() - cache.at < CACHE_MIN * 60000;
   if (!fresh) {
-    try { cache = { at: Date.now(), month: monthKey, ...summarize(await fetchSF(monthStart), skip, monthStart, monthEnd) }; fm.writeString(CACHE, JSON.stringify(cache)); }
+    try { cache = { at: Date.now(), month: monthKey, ...summarize(await fetchSF(new Date(Date.now() - DAYS_BACK * 86400000)), skip, monthStart, monthEnd) }; fm.writeString(CACHE, JSON.stringify(cache)); }
     catch (e) { if (!cache || cache.month !== monthKey) throw e; cache.stale = true; }
   }
   return cache;

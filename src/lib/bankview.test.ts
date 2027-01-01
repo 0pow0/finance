@@ -1,32 +1,52 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { cardBalances } from './balances';
 import { bankView, counted, fromBank, handEntered, livePending, pendingSpent } from './bankview';
 import { budgetReport, categoryEntries, categorySpending, spendingByPerson } from './budget';
-import { monthOf } from './dates';
+import { addDays, monthOf } from './dates';
 import { applyImport, type ImportPayload } from './importer';
 import { isCard, newLedger, setPeople, simpleTxn, updateAccount, upsertTransaction, type Ledger } from './ledger';
+import { questions } from './questions';
+import { settleBooks } from './settle';
+import { FakeBank } from './testing';
 
 interface SfTxn { id: string; posted: number; transacted_at?: number; amount: string; description: string; payee?: string; pending?: boolean }
-interface SfAccount { id: string; name: string; currency: string; org: { name: string }; transactions: SfTxn[] }
+interface SfAccount { id: string; name: string; currency: string; org: { name: string }; transactions: SfTxn[]; balance?: string; 'balance-date'?: number }
 
 // The phone widget's own rules, taken from the script itself.
 const script = readFileSync('scriptable/budget.js', 'utf8');
 const rules = script.slice(script.indexOf('// ==== 计算规则：'), script.indexOf('// ==== 计算规则结束'));
 const summarize = new Function(`${rules}; return summarize;`)() as
-  (d: { accounts: SfAccount[] }, skip: string[], from: Date, to: Date) => { spent: number; pending: number };
+  (d: { accounts: SfAccount[] }, skip: string[], from: Date, to: Date) => { spent: number; pending: number; cards: Array<[string, number]> };
 const widget = (accounts: SfAccount[], y: number, m: number) => summarize({ accounts }, [], new Date(y, m - 1, 1), new Date(y, m, 1));
 
 /** The same bank data as importer/import.mjs sends it to the app. */
 const payload = (accounts: SfAccount[], fetchedAt: string): ImportPayload => ({
   v: 1, fetchedAt,
-  accounts: accounts.map((a) => ({ id: a.id, name: a.name, org: a.org.name, currency: a.currency })),
+  accounts: accounts.map((a) => ({ id: a.id, name: a.name, org: a.org.name, currency: a.currency, balance: a.balance, balanceDate: a['balance-date'] })),
   transactions: accounts.flatMap((a) => a.transactions.map((t) => ({
     ...(t.pending ? { pending: true } : {}), id: t.id, account: a.id, posted: t.posted,
     transactedAt: t.transacted_at ?? null, amount: t.amount, description: t.description, payee: t.payee,
   }))),
 });
+/** And back again. */
+const simplefin = (p: ImportPayload): SfAccount[] => p.accounts.map((a) => ({
+  id: a.id, name: a.name, currency: a.currency, org: { name: a.org }, balance: a.balance, 'balance-date': a.balanceDate ?? undefined,
+  transactions: p.transactions.filter((t) => t.account === a.id).map((t) => ({
+    id: t.id, posted: t.posted, transacted_at: t.transactedAt ?? undefined, amount: t.amount, description: t.description, payee: t.payee, pending: t.pending,
+  })),
+}));
 const at = (d: string) => new Date(`${d}T12:00:00`).getTime() / 1000;
 const cents = (dollars: number) => Math.round(dollars * 100);
+/** What each card spent in a month, largest first. */
+function byCard(l: Ledger, month: string): number[] {
+  const counts = counted(l), cards = new Map<string, number>();
+  for (const t of bankView(l).transactions) {
+    const card = t.postings.find((p) => isCard(p.account))?.account;
+    if (card && monthOf(t.date) === month) cards.set(card, (cards.get(card) ?? 0) + (counts.get(t.id) ?? 0));
+  }
+  return [...cards.values()].filter(Boolean).sort((x, y) => y - x);
+}
 const total = (l: Ledger, month: string) => budgetReport(bankView(l), month).totalSpent;
 
 const bank = (): SfAccount[] => [
@@ -102,6 +122,80 @@ describe('one source of truth: the bank feed', () => {
       }
     }
   });
+
+  it('agrees with the phone widget when accounts are connected twice, one of them with old data or a shorter history', () => {
+    const rnd = dice(23);
+    const now = at('2027-01-10');
+    let twice = 0;
+    for (let run = 0; run < 200; run++) {
+      const accounts = randomBank(rnd).flatMap((a): SfAccount[] => {
+        const one = { ...a, balance: String(-rnd(3) * 50.25), 'balance-date': now };
+        if (rnd(2)) return [one];
+        twice++;
+        const until = rnd(2) ? now - rnd(40 * 86400) : now, since = rnd(2) ? now - rnd(50 * 86400) : 0;
+        const transactions = a.transactions.filter((t) => (t.transacted_at ?? t.posted) <= until && (t.pending || t.posted >= since))
+          .map((t) => ({ ...t, id: `x${t.id}`, ...(t.posted > until ? { posted: 0, pending: true } : {}) }));
+        const other = { ...one, id: `${a.id}x`, org: { name: `${a.org.name}${rnd(2) ? ' Ana' : ''}` }, 'balance-date': until, transactions };
+        return rnd(2) ? [one, other] : [other, one];
+      });
+      const ledger = settleBooks(applyImport(newLedger('2026-11-01'), payload(accounts, '2027-01-10T20:00:00Z')).ledger);
+      for (const [y, m] of [[2026, 11], [2026, 12], [2027, 1]]) {
+        const month = `${y}-${String(m).padStart(2, '0')}`;
+        const w = widget(accounts, y, m);
+        expect([run, month, cents(w.spent), cents(w.pending)]).toEqual([run, month, total(ledger, month), pendingSpent(bankView(ledger), month)]);
+      }
+    }
+    expect(twice).toBeGreaterThan(300);
+  });
+
+  it('tells two people with the same card apart in the phone widget', () => {
+    const card = (id: string, login: string, spent: string): SfAccount => ({ id, name: 'Freedom', currency: 'USD', org: { name: login }, transactions: [{ id, posted: at('2026-12-05'), amount: spent, description: 'COSTCO' }] });
+    const other = { ...card('g', 'American Express', '-7.00'), name: 'Gold Card' };
+    expect(widget([card('a', 'Chase Bank Ana', '-10.00'), card('b', 'Chase Bank Ben', '-30.00'), other], 2026, 12).cards)
+      .toEqual([['Ben · Freedom', 30], ['Ana · Freedom', 10], ['Gold Card', 7]]);
+  });
+
+  it('agrees with the phone widget day after day, while cards are added, connected again or twice, or need attention', () => {
+    let right = 0;
+    for (let seed = 1; seed <= 15; seed++) {
+      const rnd = dice(seed * 7919);
+      const START = '2026-10-01', names = [['Freedom (1234)', 'Freedom (5678)'], ['Freedom', 'Freedom']][rnd(2)];
+      const bank = new FakeBank([
+        { id: 'a', card: 'a', name: names[0], org: 'Chase Bank Ana' },
+        { id: 'b', card: 'b', name: names[1], org: 'Chase Bank Ben' },
+      ], { a: 12000, b: 0, c: 4550 });
+      const added = rnd(45);   // the day a third card is connected, with purchases from before
+      let l = newLedger(START);
+      for (let n = 0; n < 75; n++) {
+        const today = addDays(START, n);
+        for (const card of ['a', 'b', 'c']) {
+          for (let k = rnd(card === 'c' ? 9 : 3); k > 0 && k < 3; k--) bank.buy(card, today, (rnd(20000) + 100) / 100, 'COSTCO', addDays(today, rnd(4)));
+          if (!rnd(30)) bank.buy(card, today, -(rnd(20000) + 100) / 100, 'AUTOPAY PAYMENT', addDays(today, 1));
+        }
+        if (n === added) bank.connections.push({ id: 'c', card: 'c', name: 'Gold Card', org: 'American Express' });
+        const i = rnd(bank.connections.length), one = bank.connections[i];
+        if (!rnd(12)) bank.stuck[one.id] = today;
+        else if (!rnd(12)) bank.stuck = {};
+        else if (!rnd(15)) {
+          const again = { ...one, id: `${one.card}${n}` };
+          if (rnd(2)) bank.connections.splice(i, 1, again);
+          else bank.connections.push(again);
+        }
+        const file = bank.file(today, 45);
+        l = settleBooks(applyImport(l, file).ledger);
+        const month = monthOf(today), w = widget(simplefin(file), +month.slice(0, 4), +month.slice(5));
+        expect([seed, today, cents(w.spent), cents(w.pending)]).toEqual([seed, today, total(l, month), pendingSpent(bankView(l), month)]);
+        expect([seed, today, ...w.cards.map(([, spent]) => cents(spent)).filter(Boolean)]).toEqual([seed, today, ...byCard(l, month)]);
+        // And both are what the bank really has, unless a card has no working connection or the app still has to ask.
+        const live = ['a', 'b', 'c'].every((card) => bank.connections.some((c) => c.card === card && (bank.stuck[c.id] ?? today) === today));
+        if (live && !questions(l, cardBalances(l)).length) {
+          right++;
+          expect([seed, today, total(l, month)]).toEqual([seed, today, sum(bank.bought.filter((x) => monthOf(x.date) === month && x.cents > 0).map((x) => x.cents))]);
+        }
+      }
+    }
+    expect(right).toBeGreaterThan(500);
+  }, 60_000);
 
   it('drops the pending charges of a card that no longer arrives', () => {
     let { ledger } = applyImport(newLedger('2026-12-01'), payload(bank(), '2026-12-31T12:00:00Z'));

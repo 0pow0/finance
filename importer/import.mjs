@@ -18,8 +18,9 @@ import { decryptWithSecret, encryptWithSecret, sealImport } from './ecies.mjs';
 const DATA = process.env.DATA_DIR || '.';
 const PUBLIC_KEY = join(DATA, 'config/import-public-key.json');
 const ACCESS = join(DATA, 'config/simplefin-access.enc.json');
-const LOOKBACK_DAYS = Math.min(45, Math.max(1, Number(process.env.LOOKBACK_DAYS) || 10));
-const FIRST_RUN_DAYS = Number(process.env.FIRST_RUN_DAYS || 30);
+// Always this far back, so a card that was just added, or a bank connected again after weeks, arrives complete.
+// The phone widget reads the same days.
+const DAYS = 45;
 const ALLOW_HTTP = process.env.ALLOW_INSECURE_HTTP === '1'; // tests only
 
 function stop(message, code = 1) {
@@ -53,7 +54,7 @@ async function claim(setupToken) {
 async function accessUrl(setupToken) {
   if (existsSync(ACCESS)) {
     try {
-      return { url: await decryptWithSecret(setupToken, await readFile(ACCESS, 'utf8')), firstRun: false };
+      return await decryptWithSecret(setupToken, await readFile(ACCESS, 'utf8'));
     } catch {
       console.log('Stored SimpleFIN access could not be unlocked with the current secret; treating the secret as a new setup token.');
     }
@@ -62,14 +63,14 @@ async function accessUrl(setupToken) {
   await mkdir(join(DATA, 'config'), { recursive: true });
   await writeFile(ACCESS, (await encryptWithSecret(setupToken, url)) + '\n');
   console.log('Connected to SimpleFIN.');
-  return { url, firstRun: true };
+  return url;
 }
 
-async function fetchAccounts(access, days) {
+async function fetchAccounts(access) {
   const url = checkUrl(access);
   const auth = Buffer.from(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`).toString('base64');
   const base = `${url.protocol}//${url.host}${url.pathname.replace(/\/$/, '')}`;
-  const start = Math.floor(Date.now() / 1000) - days * 86400;
+  const start = Math.floor(Date.now() / 1000) - DAYS * 86400;
   const res = await fetch(`${base}/accounts?start-date=${start}&pending=1`, { headers: { Authorization: `Basic ${auth}` } });
   if (res.status === 402) stop('SimpleFIN Bridge says payment is required. Check your SimpleFIN subscription.');
   if (res.status === 403) {
@@ -87,8 +88,7 @@ async function main() {
   }
   const { kid, publicJwk } = JSON.parse(await readFile(PUBLIC_KEY, 'utf8'));
 
-  const { url, firstRun } = await accessUrl(setupToken);
-  const data = await fetchAccounts(url, firstRun ? FIRST_RUN_DAYS : LOOKBACK_DAYS);
+  const data = await fetchAccounts(await accessUrl(setupToken));
 
   const messages = [...(data.errors ?? []), ...(data.errlist ?? []).map((e) => e.msg ?? String(e))];
   for (const m of messages) console.log(`SimpleFIN notice: ${m}`);
@@ -126,18 +126,21 @@ async function main() {
 
   // How fresh each bank's data is (dates and counts only; no amounts or merchants).
   const day = (unix) => (unix ? new Date(unix * 1000).toISOString().slice(0, 10) : 'unknown');
+  const when = (unix) => (unix ? new Date(unix * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown');
   for (const [i, a] of (data.accounts ?? []).entries()) {
     const txns = a.transactions ?? [];
     const posted = txns.filter((t) => !t.pending).map((t) => Number(t.posted) || 0);
     const pendingCount = txns.filter((t) => t.pending).length;
+    const pendingDates = txns.filter((t) => t.pending).map((t) => Number(t.transacted_at || t.posted) || 0).filter(Boolean);
     const ageDays = a['balance-date'] ? Math.floor((Date.now() / 1000 - Number(a['balance-date'])) / 86400) : null;
     if (ageDays !== null && ageDays >= 2) {
       console.log(`::warning::Account ${i + 1} (${a.org?.name ?? 'bank'}): SimpleFIN data is ${ageDays} days old. Reconnect this bank in SimpleFIN Bridge.`);
     }
     console.log(
-      `Account ${i + 1} (${a.org?.name ?? a.org?.domain ?? 'bank'}): bank data from ${day(Number(a['balance-date']))}` +
+      `Account ${i + 1} (${a.org?.name ?? a.org?.domain ?? 'bank'}): bank data from ${when(Number(a['balance-date']))}` +
       `${ageDays !== null ? ` (${ageDays} day${ageDays === 1 ? '' : 's'} old)` : ''}, ` +
-      `newest posted ${posted.length ? day(Math.max(...posted)) : 'none'}, ${pendingCount} pending`,
+      `newest posted ${posted.length ? day(Math.max(...posted)) : 'none'}, ${pendingCount} pending` +
+      `${pendingDates.length ? ` (newest ${day(Math.max(...pendingDates))})` : ''}`,
     );
   }
   if (!accounts.length) return; // still send balances on days without new transactions

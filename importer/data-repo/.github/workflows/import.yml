@@ -2,15 +2,10 @@ name: Daily bank import
 
 on:
   schedule:
-    # Four times a day (GitHub often starts scheduled runs late, sometimes by hours).
-    # ~5am, 11am, 5pm and 11pm US Pacific; SimpleFIN allows far more requests than this.
-    - cron: '7 0,6,12,18 * * *'
+    # Every 2 hours: GitHub often starts scheduled runs late or skips them, so run often enough
+    # that a skipped run doesn't matter. 12 requests a day stays within SimpleFIN's daily limit.
+    - cron: '17 */2 * * *'
   workflow_dispatch:
-    inputs:
-      days:
-        description: 'How many days back to fetch (max 45)'
-        required: false
-        default: '10'
 
 permissions:
   contents: write
@@ -30,7 +25,6 @@ jobs:
       - name: Fetch new transactions (encrypted for the phones)
         env:
           SIMPLEFIN_SETUP_TOKEN: ${{ secrets.SIMPLEFIN_SETUP_TOKEN }}
-          LOOKBACK_DAYS: ${{ inputs.days || '10' }}
         run: node importer/import.mjs
       - name: Save to the repo
         run: |

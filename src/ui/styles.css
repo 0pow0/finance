@@ -127,6 +127,7 @@ code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.92em
 .wrap { flex-wrap: wrap; }
 .section-head { display: flex; justify-content: space-between; align-items: center; margin: 28px 4px 10px; }
 .section-head h3 { margin: 0; }
+.one { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* Short facts on one line, or below each other. */
 .bits { display: flex; flex-wrap: wrap; column-gap: 9px; }
 /* In a stack its gap comes on top. */
@@ -193,8 +194,14 @@ button.row:active { background: var(--surface-2); }
 .bar.person > div { background: var(--c, var(--accent)); }
 
 .notice { background: var(--surface-2); border-radius: 14px; padding: 13px 15px; font-size: 15px; }
-.warn-card { gap: 8px; }
 .question { gap: 12px; }
+.question > .spread:first-child { margin: -4px 0; }
+.question .glyph { flex-basis: 28px; height: 28px; border-radius: 9px; }
+.question .glyph svg { width: 17px; height: 17px; }
+/* What a card or a sheet is about: icon, words, number. */
+.sum { display: flex; align-items: center; gap: 12px; }
+.sum > .grow { flex: 1; min-width: 0; }
+.sum > .grow > * { display: block; }
 .recovery {
   font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 18px; line-height: 1.8;
   background: var(--surface); padding: 18px; border-radius: 16px; word-spacing: 6px; text-align: center; user-select: all;
@@ -327,6 +334,7 @@ select.input {
 .tile { display: flex; flex-direction: column; gap: 10px; padding: 15px 16px; }
 .tile .mid-number { overflow: hidden; text-overflow: ellipsis; }
 .tile.wide { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
+.tile.wide .grow { flex: 1; }
 .tile.wide .grow > span { display: block; }
 
 /* ---- what opens from below ---- */

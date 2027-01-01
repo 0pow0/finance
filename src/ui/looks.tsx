@@ -66,9 +66,14 @@ export const colored = (color: string) => ({ '--c': color }) as CSSProperties;
 /** At the end of a row that opens something. */
 export const Chevron = () => <span className="chev"><Icon name="chevR" /></span>;
 
-/** An icon on a square in its color. */
-export function Glyph({ name, color }: { name: string; color: string }) {
-  return <span className="glyph" style={colored(color)}><Icon name={name} /></span>;
+/** An icon on a square in its color, with a dot for what needs a look. */
+export function Glyph({ name, color, dot }: { name: string; color: string; dot?: boolean }) {
+  return (
+    <span className="glyph" style={colored(color)}>
+      <Icon name={name} />
+      {dot && <span className="new-dot on" role="img" aria-label="Needs review" />}
+    </span>
+  );
 }
 
 /** Icon and color by what a category is called, tried from top to bottom. */
@@ -106,7 +111,11 @@ export function categoryLook(account: string): { name: string; color: string } {
   return { name: 'tag', color: spare(account) };
 }
 
-export const CategoryIcon = ({ account }: { account: string }) => <Glyph {...categoryLook(account)} />;
+export const CategoryIcon = ({ account, dot }: { account: string; dot?: boolean }) => <Glyph {...categoryLook(account)} dot={dot} />;
+
+/** What a transaction was for. Without an account it only moved money, like a card payment. */
+export const SpendingIcon = ({ account, dot }: { account?: string; dot?: boolean }) =>
+  account ? <CategoryIcon account={account} dot={dot} /> : <Glyph name="swap" color="#8a93a6" dot={dot} />;
 
 const PEOPLE = ['#2f6fed', '#0f9f8f', '#8e5bd9', '#d97b16', '#d6409f'];
 

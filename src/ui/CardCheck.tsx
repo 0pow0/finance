@@ -8,6 +8,7 @@ import { formatUSD, type Cents } from '../lib/money';
 import { keep, resolve, suspects, together, type Suspect } from '../lib/settle';
 import { shortDate } from './common';
 import { useConfirm } from './confirm';
+import { Glyph } from './looks';
 
 const signed = (c: Cents) => (c < 0 ? `−${formatUSD(-c)}` : formatUSD(c));
 
@@ -62,9 +63,12 @@ export function CardCheck({ ledger, card, onChange }: { ledger: Ledger; card: Ca
 
   return (
     <div className="stack">
-      <div className="card warn-card stack">
-        <strong>{offBy(card)}</strong>
-        <span className="small">{matched ? `It matched until ${shortDate(matched)}.` : 'It hasn’t matched yet.'}</span>
+      <div className="card sum">
+        <Glyph name="warning" color="#e08a00" />
+        <span className="grow">
+          <strong>{offBy(card)}</strong>
+          <span className="small muted">{matched ? `It matched until ${shortDate(matched)}.` : 'It hasn’t matched yet.'}</span>
+        </span>
       </div>
 
       {group.length > 0 && (

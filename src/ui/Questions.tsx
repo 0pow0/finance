@@ -9,6 +9,7 @@ import { keepTogether, questions, takeApart, type Question } from '../lib/questi
 import { keep, suspects, unsure, type Suspect } from '../lib/settle';
 import { about, offBy, useSettle } from './CardCheck';
 import { shortDate } from './common';
+import { Glyph } from './looks';
 
 export function Questions({ ledger, balances, later, setLater, onChange, onCheck }: {
   ledger: Ledger;
@@ -23,9 +24,9 @@ export function Questions({ ledger, balances, later, setLater, onChange, onCheck
   const [q] = open;
   if (!q) return null;
   return (
-    <div className="card warn-card stack question">
+    <div className="card stack question">
       <div className="spread">
-        <span className="tiny muted">{open.length === 1 ? '1 question' : `${open.length} questions`}</span>
+        <span className="hstack small muted"><Glyph name="question" color="#e08a00" />{open.length === 1 ? '1 question' : `${open.length} questions`}</span>
         <button className="btn link small-link" onClick={() => setLater([...later, q.key])}>Later</button>
       </div>
       <Body q={q} ledger={ledger} onChange={onChange} onCheck={onCheck} />

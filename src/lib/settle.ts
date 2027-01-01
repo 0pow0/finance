@@ -147,6 +147,33 @@ export function suspects(ledger: Ledger, c: CardBalance): Suspect[] {
   return out.sort((a, b) => Number(b.fixes) - Number(a.fixes));
 }
 
+/** What the card's balance loses when a suspect is settled. */
+const effect = (card: string, s: Suspect): Cents => (s.item ? -s.item.amount : on(card, s.txn!));
+
+/** When no suspect alone explains the difference: the two or three that do together. */
+export function together(c: CardBalance, list: Suspect[]): Suspect[] {
+  const check = c.bank;
+  if (!check || list.some((s) => s.fixes)) return [];
+  const few = list.slice(0, 40).map((s) => ({ s, cents: effect(c.account.name, s) }));
+  const find = (start: number, more: number, soFar: Cents): Suspect[] | undefined => {
+    for (let i = start; i < few.length; i++) {
+      const now = soFar + few[i].cents;
+      if (more === 1) {
+        if (fits(check, now)) return [few[i].s];
+        continue;
+      }
+      const rest = find(i + 1, more - 1, now);
+      if (rest) return [few[i].s, ...rest];
+    }
+    return undefined;
+  };
+  return find(0, 2, 0) ?? find(0, 3, 0) ?? [];
+}
+
+/** Do what a suspect suggests: put the deleted entry back, or take the wrong one out. */
+export const resolve = (ledger: Ledger, card: string, s: Suspect): Ledger =>
+  (s.item ? putBack(ledger, card, s.item) : deleteTransaction(ledger, s.txn!.id));
+
 /** Put a deleted bank transaction back. */
 export function putBack(ledger: Ledger, card: string, item: DeletedItem): Ledger {
   return upsertTransaction(ledger, {

@@ -27,6 +27,11 @@ export function Sheet({ title, onClose, children, action }: {
   );
 }
 
+/** "Dec 31" */
+export function shortDate(d: string): string {
+  return new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
 const PATHS: Record<string, string> = {
   home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
   list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
@@ -91,7 +96,7 @@ export function categories(ledger: Ledger) {
 
 /** Bank accounts, offered as "transfer" targets (e.g. paying the card from checking). */
 export function transferAccounts(ledger: Ledger) {
-  return ledger.accounts.filter((a) => a.name.startsWith('Assets:') && !a.closed);
+  return ledger.accounts.filter((a) => a.name.startsWith('Assets:') && !a.closed && !a.deleted);
 }
 
 /** "Food › Groceries"-style label with the parent group, for pickers. */

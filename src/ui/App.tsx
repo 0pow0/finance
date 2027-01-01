@@ -32,6 +32,7 @@ export function App() {
   const [editing, setEditing] = useState<Transaction | 'new' | null>(null);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [person, setPerson] = useState<string | null>(null);
+  const [later, setLater] = useState<string[]>([]);
   const [toastMsg, setToastMsg] = useState('');
   const [autoLock, setAutoLockState] = useState(readAutoLock);
   const lastActive = useRef(Date.now());
@@ -81,6 +82,7 @@ export function App() {
     setSession(s);
     setLedger(s.ledger);
     setTab('home');
+    setLater([]);
     setScreen('open');
     requestPersistence();
   }
@@ -152,7 +154,7 @@ export function App() {
               Turn on sync (Settings → Sync) or download an encrypted backup weekly.
             </button>
           )}
-          <Home ledger={ledger} month={month} setMonth={setMonth} onChange={commit} reviewCount={reviewCount}
+          <Home ledger={ledger} month={month} setMonth={setMonth} onChange={commit} later={later} setLater={setLater} reviewCount={reviewCount}
             onReview={() => { setReviewOnly(true); setTab('activity'); }}
             person={person} setPerson={setPerson} onOpenSettings={() => setTab('settings')} onOpenTxn={setEditing} />
         </>

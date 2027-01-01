@@ -5,7 +5,7 @@ import {
   OPENING_ACCOUNT, isCard, isCategory, newId, nowISO, toAccountComponent,
   type BankBalance, type DeletedItem, type ImportAccount, type Ledger, type PendingCharge, type Transaction,
 } from './ledger';
-import { boughtOn, differ, guessOwners, inCommon, mergeCards, sameBankCard, shortBank, untangle } from './cards';
+import { boughtOn, differ, guessOwners, inCommon, keptApart, mergeCards, sameBankCard, sameText, shortBank, untangle } from './cards';
 import { bankIds, feedOf, itemNames, matchListed, on, waiting, type Listed } from './doubles';
 import { parseCents } from './money';
 import { FALLBACK, classify, learnHistory, payeeKey, type History } from './classify';
@@ -146,12 +146,27 @@ function listedFor(payload: ImportPayload, id: string): Listed[] {
   });
 }
 
-/** Pick which ledger card a newly seen bank account should import into. */
-function autoMap(ledger: Ledger, mapped: Set<string>, acct: { name: string; org: string }): { account: string; create?: string } {
+/** The card that has a bank account's purchases already. */
+function homeOf(ledger: Ledger, feed: string): string | undefined {
+  const own = ledger.transactions.filter((t) => feedOf(t.externalId) === feed);
+  const [home] = ledger.accounts.filter((a) => isCard(a.name) && !a.closed)
+    .map((a) => ({ name: a.name, count: own.filter((t) => on(a.name, t) !== 0).length }))
+    .filter((x) => x.count).sort((x, y) => y.count - x.count);
+  return home?.name;
+}
+
+/** Pick which ledger card a newly seen bank account should import into. `incoming` is what it lists. */
+function autoMap(ledger: Ledger, mapped: Set<string>, acct: { name: string; org: string }, incoming: Listed[]): { account: string; create?: string } {
   const text = `${acct.org} ${acct.name}`.toLowerCase();
-  const cards = ledger.accounts.filter((a) => isCard(a.name) && !a.closed);
   const brand = /american express|amex/.test(text) ? /amex|american express/i : /chase/.test(text) ? /chase/i : null;
-  const match = brand && cards.find((c) => !mapped.has(c.name) && brand.test(`${c.name} ${c.label}`));
+  const label = cardLabel(acct);
+  // A card that no bank account goes into: one you added yourself, or one from a file the ledger was restored from.
+  const [match] = ledger.accounts.filter((c) => isCard(c.name) && !c.closed && !mapped.has(c.name))
+    .map((c) => ({ ...c, bought: boughtOn(ledger, c.name) }))
+    .filter((c) => !differ(c.bought, incoming))
+    .map((c) => ({ ...c, named: sameText(c.label, label), shared: inCommon(c.bought, incoming).shared }))
+    .filter((c) => c.named || c.shared >= 3 || (brand?.test(`${c.name} ${c.label}`) && (c.shared || !c.bought.length)))
+    .sort((x, y) => y.shared - x.shared || Number(y.named) - Number(x.named));
   if (match) return { account: match.name };
   // A new card account, named after the bank account.
   const base = `Liabilities:CreditCard:${toAccountComponent(acct.name || acct.org)}`;
@@ -175,6 +190,11 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
   ledger = untangle(ledger, (feed) => listedFor(payload, feed));
   let accounts = [...ledger.accounts];
   const importAccounts: Record<string, ImportAccount> = { ...ledger.importAccounts };
+  // Bank accounts whose purchases are on a card already: the ledger was restored from a file, which doesn't have them.
+  for (const a of payload.accounts) {
+    const home = importAccounts[a.id] ? undefined : homeOf(ledger, a.id);
+    if (home) importAccounts[a.id] = { name: a.name, org: a.org, account: home, updatedAt: now };
+  }
 
   const mapped = new Set(Object.values(importAccounts).map((a) => a.account).filter((a): a is string => !!a));
   // Accounts we knew before but that are missing from this import: likely re-linked under a new id.
@@ -191,7 +211,7 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
     const bought = (o: ImportAccount) => boughtOn(ledger, o.account ?? o.copyOf);
     const [old] = [...gone].filter(([, o]) => sameBankCard(o, a) && !(o.account && arriving.has(o.account)) && !differ(bought(o), incoming))
       .map(([id, o]) => ({ id, ...o, shared: inCommon(bought(o), incoming).shared }))
-      .sort((x, y) => y.shared - x.shared);
+      .sort((x, y) => y.shared - x.shared || Number(sameText(y.org, a.org)) - Number(sameText(x.org, a.org)));
     if (old) {
       gone.delete(old.id);
       const { account, copyOf } = old;
@@ -203,7 +223,7 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
       importAccounts[a.id] = { name: a.name, org: a.org, account: null, updatedAt: now };
       continue;
     }
-    const pick = autoMap({ ...ledger, accounts }, mapped, a);
+    const pick = autoMap({ ...ledger, accounts }, mapped, a, incoming);
     if (pick.create) accounts.push({ name: pick.account, label: pick.create, open: todayISO(), updatedAt: now });
     mapped.add(pick.account);
     importAccounts[a.id] = { name: a.name, org: a.org, account: pick.account, updatedAt: now };
@@ -452,12 +472,13 @@ export function repairRelinks(ledger: Ledger): { ledger: Ledger; repaired: numbe
     // A card that already took over an older connection is settled. Two people can have the same kind of card,
     // and both may have been reconnected.
     if (Object.values(l.importAccounts ?? {}).some((o) => o !== n && o.account === cardNew && sameBankCard(o, n))) continue;
-    const ownerOf = (card: string) => l.accounts.find((a) => a.name === card)?.owner;
+    const account = (card: string) => l.accounts.find((a) => a.name === card);
+    const ownerOf = (card: string) => account(card)?.owner;
     const live = (card: string) => Object.entries(l.importAccounts ?? {}).some(([id, x]) => current.has(id) && x.account === card);
     const mine = boughtOn(l, cardNew);
     const candidates = new Set(Object.entries(l.importAccounts ?? {}).filter(([oid, o]) =>
       oid !== nid && !current.has(oid) && o.account && o.account !== cardNew &&
-      sameBankCard(o, n) && !live(o.account) && !differ(boughtOn(l, o.account), mine) &&
+      sameBankCard(o, n) && !live(o.account) && !keptApart(account(o.account), account(cardNew)) && !differ(boughtOn(l, o.account), mine) &&
       (!ownerOf(cardNew) || !ownerOf(o.account) || ownerOf(cardNew) === ownerOf(o.account)) &&
       l.accounts.some((a) => a.name === o.account && !a.deleted)).map(([, o]) => o.account!));
     const [best, next] = [...candidates].map((card) => ({ card, shared: inCommon(boughtOn(l, card), mine).shared }))

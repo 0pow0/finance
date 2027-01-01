@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { fromBeancount, toBeancount } from '../lib/beancount';
+import { liveFeeds, shortTitle } from '../lib/cards';
 import { todayISO } from '../lib/dates';
 import {
   SHARED, addAccount, deleteAccounts, isAccountUsed, isCard, isCategory, removePerson, renamePerson, setPeople, startOver, toAccountComponent, updateAccount,
-  type Account, type Ledger,
+  type Account, type ImportAccount, type Ledger,
 } from '../lib/ledger';
+import { keepTogether } from '../lib/questions';
 import { checkPassphrase, eraseVault, type Session } from '../lib/vault';
 import { Sheet, categoryGroup, readFileText, saveFile } from './common';
 import { useConfirm } from './confirm';
@@ -98,7 +100,7 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
               <span className="tiny muted block">{a.org}</span>
             </span>
             <span className="settings-row-value">
-              {a.account ? ledger.accounts.find((x) => x.name === a.account)?.label ?? a.account : 'Not imported'}
+              {feedLabel(ledger, a)}
             </span>
           </button>
         ))}
@@ -511,6 +513,15 @@ function SyncSheet({ sync, onClose, toast }: { sync: SyncControls; onClose: () =
   );
 }
 
+/** The card a bank account goes into. */
+function feedLabel(ledger: Ledger, a: ImportAccount): string {
+  const name = a.account ?? a.copyOf;
+  if (!name) return 'Not imported';
+  const card = ledger.accounts.find((x) => x.name === name);
+  const label = card ? shortTitle(ledger, card) : name;
+  return a.account ? label : `Second connection of ${label}`;
+}
+
 function BankAccountSheet({ ledger, id, onSave, onClose }: {
   ledger: Ledger;
   id: string;
@@ -521,14 +532,16 @@ function BankAccountSheet({ ledger, id, onSave, onClose }: {
   const acct = ledger.importAccounts?.[id];
   const [target, setTarget] = useState(acct?.account ?? '');
   if (!acct) return null;
-  const options = ledger.accounts.filter((a) => (isCard(a.name) || a.name.startsWith('Assets:')) && !a.closed);
+  const options = ledger.accounts.filter((a) => (isCard(a.name) || a.name.startsWith('Assets:')) && !a.closed && !a.deleted);
   const counts = importedCount(ledger, id);
 
   async function save() {
     let next: Ledger = {
       ...ledger,
-      importAccounts: { ...ledger.importAccounts, [id]: { ...acct!, account: target || null, updatedAt: new Date().toISOString() } },
+      importAccounts: { ...ledger.importAccounts, [id]: { ...acct!, account: target || null, copyOf: undefined, updatedAt: new Date().toISOString() } },
     };
+    // You put a second bank account on the card yourself, so the app needn't ask about it.
+    if (target && target !== acct!.account && liveFeeds(next, target).length > 1) next = keepTogether(next, target);
     if (!target && counts.unreviewed > 0 && await ask({
       title: 'Remove its imported transactions?',
       message: `${counts.unreviewed} transaction${counts.unreviewed === 1 ? '' : 's'} from this account are waiting for review. Remove them too? Ones you already approved stay.`,
@@ -550,9 +563,12 @@ function BankAccountSheet({ ledger, id, onSave, onClose }: {
           <span>Import its transactions into</span>
           <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">Don’t import this account</option>
-            {options.map((a) => <option key={a.name} value={a.name}>{a.label}</option>)}
+            {options.map((a) => <option key={a.name} value={a.name}>{shortTitle(ledger, a)}{a.owner ? ` · ${a.owner}` : ''}</option>)}
           </select>
         </label>
+        {acct.copyOf && !target && (
+          <p className="tiny muted">{feedLabel(ledger, acct)}. It’s skipped so nothing counts twice, and takes over if the other one stops.</p>
+        )}
         <p className="tiny muted">
           Checking and savings accounts are off by default, so paychecks and transfers don’t count as spending.
           Turning an account on picks up its transactions from the next daily import (the last 10 days).

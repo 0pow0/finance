@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { cardBalances, setOpening } from './balances';
 import { fromBeancount, toBeancount } from './beancount';
+import { countedOnce, keepApart, shortTitle } from './cards';
 import { addDays } from './dates';
 import { on } from './doubles';
 import { applyImport, type ImportPayload } from './importer';
-import { deleteTransaction, newLedger, simpleTxn, startOver, upsertTransaction, type Ledger, type Transaction } from './ledger';
-import { putBack, settleBooks, suspects } from './settle';
+import { deleteTransaction, newLedger, setPeople, simpleTxn, startOver, updateAccount, upsertTransaction, type Ledger, type Transaction } from './ledger';
+import { keepTogether, questions, takeApart } from './questions';
+import { putBack, resolve, settleBooks, suspects, together } from './settle';
 import { FakeBank, beanCheck, hasBeanCheck } from './testing';
 
 const read = (l: Ledger, ...files: ImportPayload[]) => settleBooks(files.reduce((x, f) => applyImport(x, f).ledger, l));
@@ -326,5 +328,123 @@ describe('a card that is off', () => {
     l = read(l, bank.file(D(22), 45));
     expectOff(l, []);
     expect(purchases(l)).toHaveLength(40);
+  });
+});
+
+describe('what the app asks', () => {
+  const asked = (l: Ledger) => questions(l, cardBalances(l));
+  const kinds = (l: Ledger) => asked(l).map((q) => q.kind);
+  const roundTrip = (l: Ledger) => fromBeancount(toBeancount(l));
+
+  it('whether two cards with one name are the same, when it can\'t tell, and remembers the answer', () => {
+    const bank = new FakeBank([conn('a', 'ana', 'Chase Freedom'), conn('b', 'ben', 'Chase Freedom')], { ana: 1000, ben: 99900 });
+    shop(bank, 'ana', 1, 20);
+    bank.buy('ben', D(6), 12.34, 'IKEA EMERYVILLE', D(7));
+    bank.buy('ben', D(15), 43.21, 'UNIQLO 044', D(16));
+    let l = read(newLedger(START), bank.file(D(21), 30));
+    expect(open(l)).toHaveLength(2);
+    expect(kinds(l)).toEqual([]);
+    bank.connections = bank.connections.filter((c) => c.id === 'b');
+    l = read(l, bank.file(D(22)));
+    expect(kinds(l)).toEqual(['same']);
+
+    const [q] = asked(l);
+    if (q.kind !== 'same') throw new Error(q.kind);
+    for (const apart of [keepApart(l, q.from.name, q.into.name), roundTrip(keepApart(l, q.from.name, q.into.name))]) {
+      expect(kinds(apart)).toEqual([]);
+      // Also when the bank is connected again.
+      bank.connections = [conn('b2', 'ben', 'Chase Freedom')];
+      const next = read(apart, bank.file(D(24), 45), bank.file(D(25), 45));
+      expect(open(next)).toHaveLength(2);
+      expect(purchases(next)).toHaveLength(22);
+      expect(kinds(next)).toEqual([]);
+      expectOff(next, []);
+    }
+  });
+
+  it('doesn\'t ask about cards that plainly are two', () => {
+    const bank = new FakeBank([conn('a', 'ana', 'Chase Freedom'), conn('b', 'ben', 'Chase Freedom')], { ana: 1000, ben: 99900 });
+    shop(bank, 'ana', 1, 20);
+    shop(bank, 'ben', 1, 20, 3);
+    let l = read(newLedger(START), bank.file(D(21), 30));
+    bank.connections = bank.connections.filter((c) => c.id === 'b');
+    l = read(l, bank.file(D(22)));
+    expect(open(l)).toHaveLength(2);
+    expect(kinds(l)).toEqual([]);
+  });
+
+  it('whether two bank accounts on one card are one card', () => {
+    const bank = new FakeBank([conn('a', 'ana', 'Chase Freedom'), conn('b', 'ben', 'Chase Sapphire')], { ana: 1000, ben: 99900 });
+    shop(bank, 'ana', 1, 20);
+    shop(bank, 'ben', 1, 20, 3);
+    const first = read(newLedger(START), bank.file(D(1)));
+    const card = first.importAccounts!.a.account!;
+    const both = { ...newLedger(START), accounts: first.accounts, importAccounts: { a: first.importAccounts!.a, b: { ...first.importAccounts!.b, account: card } } };
+    const l = read(both, bank.file(D(21), 30));
+    expectOff(l, []);
+    const [q] = asked(l);
+    expect(kinds(l)).toEqual(['mixed']);
+    if (q.kind !== 'mixed') throw new Error(q.kind);
+
+    const one = keepTogether(l, q.card.name);
+    expect(kinds(one)).toEqual([]);
+    expect(kinds(read(roundTrip(one), bank.file(D(22))))).toEqual([]);
+
+    const split = takeApart(l, q.card.name, q.feed);
+    for (const two of [split, read(split, bank.file(D(22)))]) {
+      expect(kinds(two)).toEqual([]);
+      expect(open(two).map((a) => a.label).sort()).toEqual(['Chase Freedom', 'Chase Sapphire']);
+      for (const a of open(two)) expect(purchases(two).filter((t) => on(a.name, t))).toHaveLength(20);
+      expectOff(two, []);
+    }
+  });
+
+  it('about a card that is off, and what it suggests puts it right', () => {
+    const bank = new FakeBank([conn('a', 'freedom', 'Chase Freedom (1234)')], { freedom: 7700 });
+    shop(bank, 'freedom', 1, 20);
+    const all = read(newLedger(START), bank.file(D(21), 30));
+    const off = (l: Ledger) => cardBalances(l)[0];
+
+    const one = read(deleteTransaction(all, purchases(all)[7].id), bank.file(D(22), 30));
+    expect(kinds(one)).toEqual(['off']);
+    const [s] = suspects(one, off(one));
+    expect(s).toMatchObject({ kind: 'deleted', fixes: true });
+    const fixed = resolve(one, off(one).account.name, s);
+    expect(kinds(fixed)).toEqual([]);
+    expectOff(fixed, []);
+
+    const two = read(purchases(all).slice(4, 6).reduce((l, t) => deleteTransaction(l, t.id), all), bank.file(D(22), 30));
+    const list = suspects(two, off(two));
+    expect(list.some((x) => x.fixes)).toBe(false);
+    const group = together(off(two), list);
+    expect(group.map((x) => x.item!.externalId).sort()).toEqual(purchases(all).slice(4, 6).map((t) => t.externalId).sort());
+    expectOff(group.reduce((l, x) => resolve(l, off(two).account.name, x), two), []);
+  });
+
+  it('whose card it is, once there are people', () => {
+    const bank = new FakeBank([conn('a', 'freedom', 'Chase Freedom (1234)')], { freedom: 7700 });
+    shop(bank, 'freedom', 1, 20);
+    const l = read(newLedger(START), bank.file(D(21), 30));
+    expect(kinds(l)).toEqual([]);
+    const people = setPeople(l, ['Ana', 'Ben']);
+    expect(kinds(people)).toEqual(['owner']);
+    expect(kinds(updateAccount(people, open(l)[0].name, { owner: 'Ben' }))).toEqual([]);
+  });
+
+  it('shows the last digits only where two cards have one name, and how much was counted once', () => {
+    const bank = new FakeBank([conn('a', 'ana', 'Freedom (1234)', 'Chase Bank Ana'), conn('b', 'ben', 'Freedom (5678)', 'Chase Bank Ben'), conn('c', 'gold', 'Gold Card (71005)', 'American Express')]);
+    for (const [i, c] of ['ana', 'ben', 'gold'].entries()) shop(bank, c, 1, 20, i + 1);
+    let l = read(newLedger(START), bank.file(D(21), 30));
+    const card = l.importAccounts!.a.account!;
+    for (const a of open(l)) l = updateAccount(l, a.name, { label: a.name === l.importAccounts!.c.account ? 'Gold' : 'Freedom' });
+    expect(open(l).map((a) => shortTitle(l, a)).sort()).toEqual(['Freedom ••1234', 'Freedom ••5678', 'Gold']);
+
+    expect(countedOnce(l, card)).toBe(0);
+    const copies = purchases(l).filter((t) => on(card, t)).slice(0, 4)
+      .map((t) => ({ ...t, id: `${t.id}-2`, externalId: t.externalId!.replace(':a:a-', ':a9:a9-') }));
+    l = settleBooks({ ...l, transactions: [...l.transactions, ...copies] });
+    expect(countedOnce(l, card)).toBe(4);
+    expect(purchases(l)).toHaveLength(60);
+    expectOff(l, []);
   });
 });

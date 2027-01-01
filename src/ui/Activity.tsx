@@ -5,7 +5,7 @@ import {
 } from '../lib/ledger';
 import { allPending } from '../lib/importer';
 import { formatUSD } from '../lib/money';
-import { cards } from './common';
+import { cards, shortDate } from './common';
 
 export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, toast }: {
   ledger: Ledger;
@@ -88,7 +88,7 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
                 <div className="grow">
                   <div className="title">{p.payee}</div>
                   <div className="tiny muted title">
-                    {new Date(`${p.date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                    {shortDate(p.date)}
                     {' · '}{accountLabel(ledger, p.category)} · {accountLabel(ledger, p.card)}
                   </div>
                 </div>

@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { fromBank } from '../lib/bankview';
+import { shortTitle } from '../lib/cards';
 import { isValidDate, todayISO } from '../lib/dates';
 import {
   accountLabel, isCategory, newId, sortedTransactions, txnSides,
   type Ledger, type Transaction,
 } from '../lib/ledger';
 import { centsToDecimal, parseCents } from '../lib/money';
-import { Sheet, cards, categories, categoryGroup, transferAccounts } from './common';
+import { Sheet, cards, categories, categoryGroup, shortDate, transferAccounts } from './common';
 import { useConfirm } from './confirm';
 
 /** The most recent category and card used with this payee, to pre-fill the form. */
@@ -93,7 +94,14 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
       tags: txn?.tags ?? [],
       source: txn?.source ?? 'manual',
       externalId: txn?.externalId,
+      ...(txn?.posted ? { posted: txn.posted } : {}),
     });
+  }
+
+  async function remove(t: Transaction) {
+    if (await ask({ title: 'Delete this transaction?', message: `${t.payee || t.narration} on ${shortDate(t.date)}`, confirmLabel: 'Delete', danger: true })) {
+      onDelete?.(t.id);
+    }
   }
 
   if (!simple && txn) {
@@ -113,7 +121,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
               </div>
             ))}
           </div>
-          {onDelete && <button className="btn danger block" onClick={() => onDelete(txn.id)}>Delete</button>}
+          {onDelete && <button className="btn danger block" onClick={() => remove(txn)}>Delete</button>}
         </div>
       </Sheet>
     );
@@ -179,7 +187,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
           <div className="chips">
             {cardList.map((c) => (
               <button key={c.name} className={`chip ${card === c.name ? 'on' : ''}`} disabled={bank} onClick={() => setCard(c.name)}>
-                {c.label}{c.owner ? <span className="chip-owner"> · {c.owner}</span> : null}
+                {shortTitle(ledger, c)}{c.owner ? <span className="chip-owner"> · {c.owner}</span> : null}
               </button>
             ))}
           </div>
@@ -197,13 +205,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
 
         {error && <p className="error">{error}</p>}
         <button className="btn primary block" onClick={save}>Save</button>
-        {txn && onDelete && !bank && (
-          <button className="btn danger block" onClick={async () => {
-            if (await ask({ title: 'Delete this transaction?', message: `${txn.payee} on ${txn.date}`, confirmLabel: 'Delete', danger: true })) {
-              onDelete(txn.id);
-            }
-          }}>Delete</button>
-        )}
+        {txn && onDelete && !bank && <button className="btn danger block" onClick={() => remove(txn)}>Delete</button>}
       </div>
     </Sheet>
   );

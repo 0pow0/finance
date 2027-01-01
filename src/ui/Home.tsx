@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { adjustToBank, cardBalances, type CardBalance } from '../lib/balances';
+import { cardBalances, type CardBalance } from '../lib/balances';
 import { bankView, handEntered, isPendingTxn, pendingSpent } from '../lib/bankview';
+import { cardTitle } from '../lib/cards';
 import { allPending } from '../lib/importer';
 import { budgetReport, categorySpending, entryFor, spendingByPerson, type BudgetRow } from '../lib/budget';
 import { addMonths, monthLabel, monthOf, todayISO } from '../lib/dates';
@@ -9,14 +10,18 @@ import {
   type BudgetMode, type Ledger, type Transaction,
 } from '../lib/ledger';
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
-import { Icon, Sheet, categories } from './common';
-import { useConfirm } from './confirm';
+import { CardCheck } from './CardCheck';
+import { Icon, Sheet, categories, shortDate } from './common';
+import { Questions } from './Questions';
 
-export function Home({ ledger, month, setMonth, onChange, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
+export function Home({ ledger, month, setMonth, onChange, later, setLater, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
   ledger: Ledger;
   month: string;
   setMonth: (m: string) => void;
   onChange: (l: Ledger) => void;
+  /** Questions put off until the app is opened again. */
+  later: string[];
+  setLater: (keys: string[]) => void;
   reviewCount: number;
   onReview: () => void;
   person: string | null;
@@ -58,6 +63,8 @@ export function Home({ ledger, month, setMonth, onChange, reviewCount, onReview,
           ))}
         </div>
       )}
+
+      <Questions ledger={ledger} balances={balances} later={later} setLater={setLater} onChange={onChange} onCheck={setViewingCard} />
 
       {reviewCount > 0 && (
         <button className="card spread" onClick={onReview}>
@@ -124,7 +131,7 @@ export function Home({ ledger, month, setMonth, onChange, reviewCount, onReview,
         <CardBalanceSheet ledger={ledger} card={balances.find((b) => b.account.name === viewingCard)!}
           onClose={() => setViewingCard(null)}
           onOpenTxn={(t) => { setViewingCard(null); onOpenTxn(t); }}
-          onAdjust={(c) => { onChange(adjustToBank(ledger, c)); setViewingCard(null); }} />
+          onChange={onChange} />
       )}
 
       {viewing && (
@@ -288,7 +295,7 @@ function PersonView({ ledger, month, person, total, familyTotal, onPick }: {
 }) {
   const cats = categorySpending(ledger, month, person);
   const max = Math.max(1, ...cats.map((c) => c.spent));
-  const cardNames = ledger.accounts.filter((a) => isCard(a.name) && a.owner === person).map((a) => a.label);
+  const cardNames = ledger.accounts.filter((a) => isCard(a.name) && a.owner === person && !a.closed && !a.deleted).map((a) => cardTitle(ledger, a));
   return (
     <>
       <div className="card stack">
@@ -370,7 +377,7 @@ function CategorySheet({ ledger, account, month, person, onClose, onOpenTxn, onE
                       {t.flag === '!' && <span className="new-dot on inline" aria-label="Needs review" />}{t.payee || t.narration || '(no payee)'}
                     </div>
                     <div className="tiny muted title">
-                      {new Date(`${t.date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                      {shortDate(t.date)}
                       {isPendingTxn(t) ? ' · Pending' : ''}{card ? ` · ${card.label}` : ''}{card?.owner && !person ? ` · ${card.owner}` : ''}
                     </div>
                   </div>
@@ -401,10 +408,6 @@ function hoursOld(b: { refreshedAt?: string; asOf: string }, today: string): num
 function refreshedText(b: { refreshedAt?: string; asOf: string }): string {
   if (!b.refreshedAt) return shortDate(b.asOf);
   return new Date(b.refreshedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
-function shortDate(d: string): string {
-  return new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
 function statusLine(c: CardBalance): { text: string; cls: string } {
@@ -461,17 +464,16 @@ function CardsSection({ ledger, balances, onPick }: { ledger: Ledger; balances: 
   );
 }
 
-function CardBalanceSheet({ ledger, card, onClose, onOpenTxn, onAdjust }: {
+function CardBalanceSheet({ ledger, card, onClose, onOpenTxn, onChange }: {
   ledger: Ledger;
   card: CardBalance;
   onClose: () => void;
   onOpenTxn: (t: Transaction) => void;
-  onAdjust: (c: CardBalance) => void;
+  onChange: (l: Ledger) => void;
 }) {
-  const ask = useConfirm();
   const recent = sortedTransactions(ledger).filter((t) => t.postings.some((p) => p.account === card.account.name)).slice(0, 15);
   const b = card.bank;
-  const asOf = b ? new Date(`${b.asOf}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+  const asOf = b ? shortDate(b.asOf) : '';
   return (
     <Sheet title={card.account.label} onClose={onClose}>
       <div className="stack">
@@ -489,22 +491,7 @@ function CardBalanceSheet({ ledger, card, onClose, onOpenTxn, onAdjust }: {
             <p className="tiny muted">The bank’s balance arrives with the next daily import.</p>
           )}
         </div>
-        {b?.status === 'mismatch' && (
-          <>
-            <p className="small">
-              {b.difference > 0 ? 'The bank says you owe more than this app shows: a purchase may be missing, or a refund was entered twice.'
-                : 'This app shows more than the bank: a purchase may be duplicated, or a refund or payment is missing.'}
-              {' '}Check the list below first. If everything looks right, you can book the difference.
-            </p>
-            <button className="btn block" onClick={async () => {
-              if (await ask({
-                title: 'Match the bank balance?',
-                message: `This adds a ${formatUSD(Math.abs(b.difference))} “Balance adjustment” on ${asOf}, so this card matches the bank. It doesn’t count as spending.`,
-                confirmLabel: 'Add adjustment',
-              })) onAdjust(card);
-            }}>Match bank balance</button>
-          </>
-        )}
+        <CardCheck ledger={ledger} card={card} onChange={onChange} />
         {b?.status === 'pending' && (
           <p className="small muted">The bank includes charges that haven’t posted yet. They’ll be imported once they post, and the check will pass.</p>
         )}
@@ -532,7 +519,7 @@ function CardBalanceSheet({ ledger, card, onClose, onOpenTxn, onAdjust }: {
               <button className="row" key={t.id} onClick={() => onOpenTxn(t)}>
                 <div className="grow">
                   <div className="title">{t.payee || t.narration}</div>
-                  <div className="tiny muted">{new Date(`${t.date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
+                  <div className="tiny muted">{shortDate(t.date)}</div>
                 </div>
                 <span className={`amt ${amt < 0 ? 'good' : ''}`}>{amt < 0 ? `−${formatUSD(-amt)}` : formatUSD(amt)}</span>
               </button>

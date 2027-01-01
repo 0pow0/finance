@@ -96,6 +96,8 @@ export function toBeancount(ledger: Ledger): string {
     out.push(`${open} open ${a.name} ${ledger.currency}`);
     out.push(`  label: ${quote(a.label)}`);
     if (a.owner) out.push(`  owner: ${quote(a.owner)}`);
+    if (a.notSame?.length) out.push(`  not_same: ${quote(a.notSame.join(' '))}`);
+    if (a.combined) out.push('  combined: TRUE');
   }
   out.push('');
 
@@ -221,7 +223,13 @@ export function fromBeancount(text: string): Ledger {
         throw new BeancountParseError(b.line, `Only USD is supported (account ${name})`);
       }
       const owner = meta.get('owner');
-      accounts.set(name, { name, label: meta.get('label') ?? defaultLabel(name), open: date, ...(owner ? { owner } : {}) });
+      const notSame = meta.get('not_same')?.split(' ').filter(Boolean);
+      accounts.set(name, {
+        name, label: meta.get('label') ?? defaultLabel(name), open: date,
+        ...(owner ? { owner } : {}),
+        ...(notSame?.length ? { notSame } : {}),
+        ...(meta.get('combined') === 'TRUE' ? { combined: true } : {}),
+      });
     } else if ((m = CLOSE_RE.exec(b.head))) {
       const acct = accounts.get(m[2]);
       if (acct) acct.closed = true;

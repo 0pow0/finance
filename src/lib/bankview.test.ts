@@ -1,13 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { cardBalances } from './balances';
 import { bankView, counted, fromBank, handEntered, livePending, pendingSpent } from './bankview';
 import { budgetReport, categoryEntries, categorySpending, spendingByPerson } from './budget';
 import { addDays, monthOf } from './dates';
 import { applyImport, type ImportPayload } from './importer';
 import { isCard, newLedger, setPeople, simpleTxn, updateAccount, upsertTransaction, type Ledger } from './ledger';
 import { questions } from './questions';
-import { settleBooks } from './settle';
+import { cardChecks, settleBooks } from './settle';
 import { FakeBank } from './testing';
 
 interface SfTxn { id: string; posted: number; transacted_at?: number; amount: string; description: string; payee?: string; pending?: boolean }
@@ -188,7 +187,7 @@ describe('one source of truth: the bank feed', () => {
         expect([seed, today, ...w.cards.map(([, spent]) => cents(spent)).filter(Boolean)]).toEqual([seed, today, ...byCard(l, month)]);
         // And both are what the bank really has, unless a card has no working connection or the app still has to ask.
         const live = ['a', 'b', 'c'].every((card) => bank.connections.some((c) => c.card === card && (bank.stuck[c.id] ?? today) === today));
-        if (live && !questions(l, cardBalances(l)).length) {
+        if (live && !questions(l, cardChecks(l)).length) {
           right++;
           expect([seed, today, total(l, month)]).toEqual([seed, today, sum(bank.bought.filter((x) => monthOf(x.date) === month && x.cents > 0).map((x) => x.cents))]);
         }

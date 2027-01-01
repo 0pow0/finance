@@ -6,11 +6,15 @@ import { addDays, todayISO } from './dates';
 import { on, waiting } from './doubles';
 import {
   ADJUSTMENT_ACCOUNT, OPENING_ACCOUNT, deleteTransaction, isCard, newId, upsertTransaction,
-  type Account, type BankBalance, type Ledger, type Transaction,
+  type Account, type BankBalance, type Ledger, type PendingCharge, type Transaction,
 } from './ledger';
 import type { Cents } from './money';
 
-export type CheckStatus = 'match' | 'pending' | 'mismatch';
+/**
+ * Off by what hasn't posted yet is 'pending'. Off for a few days at most is 'lag': the bank's balance and its list
+ * are most likely out of step (see `cardChecks`).
+ */
+export type CheckStatus = 'match' | 'pending' | 'lag' | 'mismatch';
 
 export interface CardBalance {
   account: Account;
@@ -26,6 +30,10 @@ export interface CardBalance {
     difference: Cents;
     pending: Cents;
     status: CheckStatus;
+    /** With 'pending': the charges that the bank's balance has already. */
+    holds?: PendingCharge[];
+    /** With 'lag': the last day before the app asks. */
+    until?: string;
   };
 }
 
@@ -40,6 +48,21 @@ export function bankSays(ledger: Ledger, card: string): { amount: Cents; pending
   return { amount: parts.reduce((s, p) => s + p.amount, 0), pending: parts.reduce((s, p) => s + p.pending, 0) };
 }
 
+/** With more pending charges than this, some of them add up to nearly anything. */
+const FEW = 10;
+
+/** The pending charges that a card is off by: all of them, or else the oldest ones that add up to it. */
+function held(items: PendingCharge[], difference: Cents): PendingCharge[] {
+  const sum = (list: PendingCharge[]) => list.reduce((s, x) => s + x.amount, 0);
+  if (sum(items) === difference) return items;
+  const few = [...items].sort((a, b) => a.date.localeCompare(b.date)).slice(0, FEW);
+  for (let m = 1; m < 1 << few.length; m++) {
+    const some = few.filter((_x, i) => (m >> i) & 1);
+    if (sum(some) === difference) return some;
+  }
+  return [];
+}
+
 /** The bank's number for a card against the ledger's. Entries made by hand that are still pending don't count yet. */
 function checkCard(ledger: Ledger, card: string): CardBalance['bank'] {
   const bb = ledger.bankBalances?.[card];
@@ -52,8 +75,10 @@ function checkCard(ledger: Ledger, card: string): CardBalance['bank'] {
   const at = (asOf: string): NonNullable<CardBalance['bank']> => {
     const ledgerOwed = -total(card, posted, asOf) || 0;
     const difference = owed - ledgerOwed;
-    const status: CheckStatus = difference === 0 ? 'match' : pending !== 0 && difference === pending ? 'pending' : 'mismatch';
-    return { owed, asOf, ledgerOwed, difference, pending, status };
+    const check = { owed, asOf, ledgerOwed, difference, pending };
+    if (!difference) return { ...check, status: 'match' };
+    const holds = held(ledger.pendingCharges?.[card]?.items ?? [], difference);
+    return holds.length || difference === pending ? { ...check, status: 'pending', holds } : { ...check, status: 'mismatch' };
   };
   const check = at(bb.asOf);
   // Some banks date a purchase after the balance that already counts it.
@@ -117,7 +142,7 @@ export function setOpening(ledger: Ledger, card: string, amount: Cents): Ledger 
 }
 
 /** Days that a bank's balance may be ahead of what it lists. */
-const AHEAD = 7;
+export const AHEAD = 7;
 
 /** For a card whose starting balance was just set from this report. */
 export const onTrial = (bb: BankBalance): BankBalance =>

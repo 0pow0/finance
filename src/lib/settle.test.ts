@@ -8,7 +8,7 @@ import { on } from './doubles';
 import { applyImport, type ImportPayload } from './importer';
 import { deleteTransaction, newLedger, setPeople, simpleTxn, startOver, updateAccount, upsertTransaction, type Ledger, type Transaction } from './ledger';
 import { keepTogether, questions, takeApart } from './questions';
-import { putBack, resolve, settleBooks, suspects, together } from './settle';
+import { cardChecks, putBack, resolve, settleBooks, suspects, together } from './settle';
 import { FakeBank, beanCheck, hasBeanCheck } from './testing';
 
 const read = (l: Ledger, ...files: ImportPayload[]) => settleBooks(files.reduce((x, f) => applyImport(x, f).ledger, l));
@@ -23,7 +23,7 @@ function shop(bank: FakeBank, card: string, from: number, to: number, seed = 1) 
 }
 /** The app and the real bean-check agree on which cards are off. */
 function expectOff(l: Ledger, off: string[]) {
-  expect(cardBalances(l).filter((c) => c.bank?.status === 'mismatch').map((c) => c.account.label).sort()).toEqual([...off].sort());
+  expect(cardChecks(l).filter((c) => c.bank?.status === 'mismatch').map((c) => c.account.label).sort()).toEqual([...off].sort());
   if (hasBeanCheck) expect(beanCheck(toBeancount(l))).toHaveLength(off.length);
 }
 const open = (l: Ledger) => l.accounts.filter((a) => a.name.startsWith('Liabilities:') && !a.deleted && !a.closed && cardBalances(l).some((c) => c.account.name === a.name));
@@ -392,7 +392,8 @@ describe('a card that is off', () => {
     shop(bank, 'freedom', 21, 32);
     const l = read(before, bank.file(D(31)));
     bank.owed.freedom -= bank.bought.at(-5)!.cents;
-    const off = read(l, bank.file(D(32)));
+    expectOff(read(l, bank.file(D(32))), []);
+    const off = read(l, bank.file(D(35)));
     expectOff(off, ['Chase Freedom']);
     expect(suspects(off, cardBalances(off).find((c) => c.bank!.status === 'mismatch')!)).toEqual([]);
   });
@@ -492,6 +493,7 @@ describe('a balance that is ahead of what the bank lists', () => {
   const without = (file: ImportPayload, missing: (t: Row) => boolean) => ({ ...file, transactions: file.transactions.filter((t) => !missing(t)) });
   const opening = (l: Ledger) => l.transactions.find((t) => t.payee === 'Starting balance')?.postings[0].amount;
   const status = (l: Ledger) => cardBalances(l)[0].bank!.status;
+  const asks = (l: Ledger) => questions(l, cardChecks(l)).map((q) => q.kind);
   const owed = (bank: FakeBank, n: number) => bank.balance('freedom', D(n)) / 100;
   const pay = (bank: FakeBank, n: number, dollars: number) => bank.buy('freedom', D(n), -dollars, 'Payment Thank You-Mobile');
   /** As older versions left it: they didn't note how the starting balance came about. */
@@ -551,7 +553,7 @@ describe('a balance that is ahead of what the bank lists', () => {
   it('on a card from an older version: once two payments show it, the starting balance is put right', () => {
     const { bank, l: before } = payer();
     expectOff(before, ['Chase Freedom']);
-    expect(questions(before, cardBalances(before)).map((q) => q.kind)).toEqual(['off']);
+    expect(asks(before)).toEqual(['off']);
     const l = read(before, bank.file(D(56)));
     expectOff(l, []);
     expect(opening(l)).toBe(-7700);
@@ -588,10 +590,96 @@ describe('a balance that is ahead of what the bank lists', () => {
     expectOff(l, ['Chase Freedom']);
     expect(suspects(l, cardBalances(l)[0])).toMatchObject([{ kind: 'twice', fixes: true, txn: { externalId: 'simplefin:a:a-again' } }]);
   });
+
+  it('after the card has matched: the app waits a week for what the bank will list, and then asks', () => {
+    const bank = start(40);
+    const late = (n: number) => without(bank.file(D(n), 30), (t) => t.id === 'a-t20');
+    let l = read(newLedger(START), bank.file(D(10), 30), bank.file(D(20)));
+    for (const n of [21, 24, 27]) {
+      l = read(l, late(n));
+      expect(cardChecks(l)[0].bank).toMatchObject({ status: 'lag', until: D(27), difference: bank.bought[19].cents });
+      expect(asks(l)).toEqual([]);
+      expectOff(l, []);
+    }
+    const off = read(l, late(28));
+    expect(asks(off)).toEqual(['off']);
+    expectOff(off, ['Chase Freedom']);
+    for (const next of [read(l, bank.file(D(28), 30)), read(off, bank.file(D(29), 30))]) {
+      expect(status(next)).toBe('match');
+      expectOff(next, []);
+      expect(opening(next)).toBe(-7700);
+    }
+  });
+
+  it('after the card has matched: it waits only three days when the bank has less, since something may be here twice', () => {
+    const bank = start(40);
+    const payment = pay(bank, 20, 30).id;
+    const late = (n: number) => without(bank.file(D(n), 30), (t) => t.id === `a-${payment}`);
+    let l = read(newLedger(START), bank.file(D(10), 30), bank.file(D(19)));
+    for (const n of [20, 22]) {
+      l = read(l, late(n));
+      expect(cardChecks(l)[0].bank).toMatchObject({ status: 'lag', until: D(22), difference: -3000 });
+      expect(asks(l)).toEqual([]);
+      expectOff(l, []);
+    }
+    expect(asks(read(l, late(23)))).toEqual(['off']);
+    expectOff(read(l, late(23)), ['Chase Freedom']);
+    expectOff(read(l, bank.file(D(23))), []);
+  });
+
+  it('after the card has matched: a bank that always lists a day late never makes the app ask', () => {
+    const bank = new FakeBank([conn('a', 'freedom', 'Chase Freedom (1234)')], { freedom: 7700 });
+    const sunday = (n: number) => n % 7 === 3; // START is a Thursday, and nothing posts on a Sunday
+    for (let n = 1; n <= 90; n++) {
+      if (n < 7 || n > 19) bank.buy('freedom', D(n), 10 + n ** 3 * 0.17, SHOPS[n % SHOPS.length], D(sunday(n + 1) ? n + 2 : n + 1));
+    }
+    let l = newLedger(START);
+    const seen: Record<string, number> = {};
+    for (let n = 10; n <= 90; n++) {
+      l = read(l, without(bank.file(D(n), 30), (t) => t.posted === Date.parse(`${D(n)}T18:00:00Z`) / 1000));
+      const s = cardChecks(l)[0].bank!.status;
+      seen[s] = (seen[s] ?? 0) + 1;
+      expect(asks(l)).toEqual([]);
+    }
+    expect(seen).toEqual({ match: 21, lag: 60 });
+    expect(opening(l)).toBe(-7700);
+  });
+
+  it('after the card has matched: it asks at once when something here may be why', () => {
+    const bank = start(40);
+    const before = read(newLedger(START), bank.file(D(10), 30), bank.file(D(20)));
+    const typed = simpleTxn({ date: D(5), payee: 'Present', amount: 500, card: cardBalances(before)[0].account.name, category: 'Expenses:Shopping' });
+    for (const changed of [deleteTransaction(before, purchases(before)[7].id), upsertTransaction(before, typed)]) {
+      for (const l of [changed, read(changed, bank.file(D(21), 30))]) {
+        expect(asks(l)).toEqual(['off']);
+        expectOff(l, ['Chase Freedom']);
+      }
+    }
+  });
+
+  it('counts only one of the charges that are pending: the card is fine, and so is what you typed in for them', () => {
+    const bank = start(40);
+    bank.buy('freedom', D(20), 88.8, 'IKEA EMERYVILLE', D(22));
+    const before = read(newLedger(START), bank.file(D(10), 30), bank.file(D(19)));
+    const file = bank.file(D(20));
+    const l = read(before, { ...file, accounts: file.accounts.map((a) => ({ ...a, balance: (Number(a.balance) - 88.8).toFixed(2) })) });
+    expect(cardChecks(l)[0].bank).toMatchObject({ status: 'pending', difference: 8880, holds: [{ amount: 8880 }] });
+    const card = cardBalances(l)[0].account.name;
+    const typed = (amount: number) => upsertTransaction(l, simpleTxn({ date: D(20), payee: 'Typed in', amount, card, category: 'Expenses:Shopping' }));
+    for (const [x, left] of [[l, 1], [typed(8880), 0], [typed(bank.bought[19].cents), 1]] as const) {
+      expectOff(x, []);
+      expect(toBeancount(x).split('pending: TRUE')).toHaveLength(left + 1);
+      const back = fromBeancount(toBeancount(x));
+      // A restored ledger knows what you typed in, but not until the next import that the bank shows it as pending.
+      expectOff(back, left ? [] : ['Chase Freedom']);
+      expectOff(read(back, bank.file(D(23))), []);
+      expect(purchases(read(back, bank.file(D(23))))).toHaveLength(23);
+    }
+  });
 });
 
 describe('what the app asks', () => {
-  const asked = (l: Ledger) => questions(l, cardBalances(l));
+  const asked = (l: Ledger) => questions(l, cardChecks(l));
   const kinds = (l: Ledger) => asked(l).map((q) => q.kind);
   const roundTrip = (l: Ledger) => fromBeancount(toBeancount(l));
 

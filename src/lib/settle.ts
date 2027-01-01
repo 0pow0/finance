@@ -2,7 +2,7 @@
 // put right only when the card then matches to the cent. Otherwise nothing is touched, and `suspects` says
 // where to look. What you entered yourself is never taken out without asking.
 
-import { cardBalances, restart, setOpening, type CardBalance } from './balances';
+import { AHEAD, cardBalances, restart, setOpening, type CardBalance } from './balances';
 import { mergeCertain, untangle } from './cards';
 import { addDays } from './dates';
 import { NEAR, byHand, dropDoubles, feedOf, itemNames, on, waiting } from './doubles';
@@ -159,6 +159,24 @@ function markMatched(ledger: Ledger): Ledger {
     changed = true;
   }
   return changed ? { ...ledger, bankBalances: balances } : ledger;
+}
+
+/** Days that a bank's balance may be behind what it lists. Not as many as `AHEAD`, since something may be here twice. */
+const BEHIND = 3;
+
+/**
+ * Every card against its bank, as the app shows it. When a card matched until a few days ago and nothing here
+ * explains what it is off by now, the bank's balance and its list are most likely out of step. They get a few
+ * days before the app asks.
+ */
+export function cardChecks(ledger: Ledger): CardBalance[] {
+  return cardBalances(ledger).map((c) => {
+    const since = ledger.bankBalances?.[c.account.name]?.matched?.on;
+    if (c.bank?.status !== 'mismatch' || !since) return c;
+    const until = addDays(since, c.bank.difference > 0 ? AHEAD : BEHIND);
+    const waits = c.bank.asOf > since && c.bank.asOf <= until && !explained(ledger, c, c.bank.asOf);
+    return waits ? { ...c, bank: { ...c.bank, status: 'lag', until } } : c;
+  });
 }
 
 /** Something that may explain why a card doesn't match the bank. */

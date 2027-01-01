@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { cardBalances, lookAlikes } from '../lib/balances';
+import { lookAlikes } from '../lib/balances';
 import { counted, livePending } from '../lib/bankview';
 import { cardAndOwner, cardTitle, groupByOwner } from '../lib/cards';
 import {
@@ -7,6 +7,7 @@ import {
   type Ledger, type Transaction,
 } from '../lib/ledger';
 import { formatUSD } from '../lib/money';
+import { cardChecks } from '../lib/settle';
 import { AlikeNote, cards, shortDate } from './common';
 
 export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, toast }: {
@@ -26,7 +27,7 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
     const waiting = new Set(livePending(ledger).map((p) => p.card));
     return cards(ledger).filter((a) => waiting.has(a.name) || isAccountUsed(ledger, a.name));
   }, [ledger]);
-  const alikes = useMemo(() => lookAlikes(ledger, cardBalances(ledger)), [ledger]);
+  const alikes = useMemo(() => lookAlikes(ledger, cardChecks(ledger)), [ledger]);
   const counts = useMemo(() => counted(ledger), [ledger]);
 
   const filtered = useMemo(() => {

@@ -2,7 +2,7 @@
 // The writer produces files that pass `bean-check`. The reader understands the subset
 // this app writes, plus common hand-written forms (elided posting amounts, comments, tags).
 
-import { cardBalances, type CardBalance } from './balances';
+import type { CardBalance } from './balances';
 import { FALLBACK } from './classify';
 import { addDays } from './dates';
 import { notPosted, on } from './doubles';
@@ -20,6 +20,7 @@ import {
   type Transaction,
   type TxnSource,
 } from './ledger';
+import { cardChecks } from './settle';
 
 function quote(s: string): string {
   return `"${s.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -45,19 +46,21 @@ function entries(ledger: Ledger, checks: CardBalance[]): Entry[] {
   const out = new Map<string, Entry>(ledger.transactions.map((t) => [t.id, { t }]));
   for (const { account: { name: card }, bank } of checks) {
     if (!bank) continue;
-    const inBalance = bank.status === 'pending';
+    const holds = new Set(bank.holds);
     const early = notPosted(ledger, card);
-    for (const [t, shown] of early) {
-      const counts = inBalance && !!shown;
+    const counted = early.flatMap(([t, shown]) => (shown && holds.has(shown) ? [t] : []));
+    for (const [t] of early) {
+      const counts = counted.includes(t);
       const date = counts === (t.date <= bank.asOf) ? t.date : counts ? bank.asOf : addDays(bank.asOf, 1);
       if (date !== t.date) out.set(t.id, { t: { ...t, date }, bought: t.date });
     }
-    if (!inBalance) continue;
+    if (bank.status !== 'pending' && bank.status !== 'lag') continue;
     const entered = new Set(early.map(([, shown]) => shown));
-    const left = bank.pending + early.reduce((s, [t, shown]) => (shown ? s + on(card, t) : s), 0);
-    let items = (ledger.pendingCharges?.[card]?.items ?? []).filter((x) => !entered.has(x));
+    const left = bank.difference + counted.reduce((s, t) => s + on(card, t), 0);
+    let items = [...holds].filter((x) => !entered.has(x));
     if (items.reduce((s, x) => s + x.amount, 0) !== left) {
-      items = [{ id: `${card}:pending`, date: bank.asOf, payee: 'Pending charges', description: '', amount: left, category: FALLBACK }];
+      const [payee, description] = bank.status === 'lag' ? ['Waiting for the bank', 'Its balance and its list are out of step'] : ['Pending charges', ''];
+      items = [{ id: `${card}:pending`, date: bank.asOf, payee, description, amount: left, category: FALLBACK }];
     }
     for (const x of items) {
       if (!x.amount) continue;
@@ -73,7 +76,7 @@ function entries(ledger: Ledger, checks: CardBalance[]): Entry[] {
 }
 
 export function toBeancount(ledger: Ledger): string {
-  const checks = cardBalances(ledger);
+  const checks = cardChecks(ledger);
   const txns = entries(ledger, checks);
   const out: string[] = [];
   out.push(`option "title" ${quote(ledger.title)}`);

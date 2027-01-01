@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { cardBalances, lookAlikes, type Alike, type CardBalance } from '../lib/balances';
+import { lookAlikes, type Alike, type CardBalance } from '../lib/balances';
 import { bankView, fromBank, handEntered, isPendingTxn, livePending, pendingSpent } from '../lib/bankview';
 import { cardAndOwner, cardInfo, cardTitle, countedOnce, groupByOwner } from '../lib/cards';
 import { budgetReport, categoryEntries, categorySpending, entryFor, spendingByPerson, type BudgetRow } from '../lib/budget';
@@ -9,6 +9,7 @@ import {
   type BudgetMode, type Ledger, type Transaction,
 } from '../lib/ledger';
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
+import { cardChecks } from '../lib/settle';
 import { CardCheck } from './CardCheck';
 import { AlikeNote, Icon, Sheet, categories, shortDate } from './common';
 import { Questions } from './Questions';
@@ -30,7 +31,7 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
 }) {
   const [viewing, setViewing] = useState<string | null>(null);
   const [viewingCard, setViewingCard] = useState<string | null>(null);
-  const balances = useMemo(() => cardBalances(ledger), [ledger]);
+  const balances = useMemo(() => cardChecks(ledger), [ledger]);
   const alikes = useMemo(() => lookAlikes(ledger, balances), [ledger, balances]);
   const view = useMemo(() => bankView(ledger), [ledger]);
   const report = useMemo(() => budgetReport(view, month), [view, month]);
@@ -421,9 +422,12 @@ function refreshedText(b: { refreshedAt?: string; asOf: string }): string {
 
 function statusLine(c: CardBalance): { text: string; cls: string } {
   if (!c.bank) return { text: 'No bank balance yet', cls: 'muted' };
-  if (c.bank.status === 'match') return { text: '✓ Matches bank', cls: 'good' };
-  if (c.bank.status === 'pending') return { text: `Matches once ${formatUSD(c.bank.pending)} pending posts`, cls: 'muted' };
-  return { text: `⚠ Off by ${formatUSD(Math.abs(c.bank.difference))}`, cls: 'bad' };
+  const { status, difference } = c.bank;
+  const amount = formatUSD(Math.abs(difference));
+  if (status === 'match') return { text: '✓ Matches bank', cls: 'good' };
+  if (status === 'pending') return { text: `Matches once ${formatUSD(difference)} pending posts`, cls: 'muted' };
+  if (status === 'lag') return { text: `Bank shows ${amount} ${difference > 0 ? 'more' : 'less'}, waiting for its update`, cls: 'muted' };
+  return { text: `⚠ Off by ${amount}`, cls: 'bad' };
 }
 
 /** SimpleFIN normally gets new bank data about once a day; past this many hours the connection needs attention. */
@@ -463,10 +467,13 @@ function CheckLine({ ledger, cards }: { ledger: Ledger; cards: CardBalance[] }) 
   const count = (n: number) => `${n} card${n === 1 ? '' : 's'}`;
   const checked = cards.filter((c) => c.bank).length;
   const off = cards.filter((c) => c.bank?.status === 'mismatch').length;
+  const lag = cards.filter((c) => c.bank?.status === 'lag').length;
+  const even = checked - lag;
   const at = byAge(ledger, cards).find((c) => !c.old)?.at;
   const [cls, text] = !checked ? ['muted', 'Not checked yet. Balances arrive with the next bank import.']
     : off ? ['bad', cards.length === 1 ? '⚠ The card doesn’t match the bank' : `⚠ ${off} of ${count(cards.length)} ${off === 1 ? 'doesn’t' : 'don’t'} match the bank`]
-    : checked < cards.length ? ['good', `✓ ${count(checked)} match${checked === 1 ? 'es' : ''} the bank, ${cards.length - checked} can’t be checked`]
+    : !even ? ['muted', 'Waiting for the bank’s next update']
+    : even < cards.length ? ['good', `✓ ${count(even)} match${even === 1 ? 'es' : ''} the bank${lag ? `, ${lag} ${lag === 1 ? 'is' : 'are'} waiting for it` : ''}${checked < cards.length ? `, ${cards.length - checked} can’t be checked` : ''}`]
     : ['good', checked === 1 ? '✓ The card matches the bank' : `✓ All ${count(checked)} match the bank`];
   return <p className="tiny"><span className={cls}>{text}</span>{at && <span className="muted"> · {at}</span>}</p>;
 }
@@ -553,6 +560,9 @@ function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }
           )}
           {b?.status === 'pending' && (
             <p className="tiny muted">The bank includes charges that haven’t posted yet. They’ll be imported once they post, and the check will pass.</p>
+          )}
+          {b?.status === 'lag' && (
+            <p className="tiny muted">The card matched a few days ago, and nothing here looks wrong. Banks sometimes count something a day or two before they list it, or the other way round. If this doesn’t match after {shortDate(b.until!)}, the app will ask you.</p>
           )}
           {!b && <p className="tiny muted">The bank’s balance arrives with the next daily import.</p>}
           {info.login && <p className="tiny muted">From {info.login}{info.connected ? '' : ', no longer connected'}</p>}

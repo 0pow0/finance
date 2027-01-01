@@ -7,7 +7,8 @@ import { addDays } from './dates';
 import { generateImportKey, openImport } from './ecies';
 import { applyImport } from './importer';
 import { newId, simpleTxn, upsertTransaction, deleteTransaction, type Ledger } from './ledger';
-import { settleBooks } from './settle';
+import { questions } from './questions';
+import { cardChecks, settleBooks } from './settle';
 import { INBOX_DIR, LEDGER_PATH, PUBLIC_KEY_PATH, syncLedger } from './sync';
 import { FakeBank, FakeRepo } from './testing';
 import { createVault, eraseVault, restoreVault, type Session } from './vault';
@@ -136,6 +137,26 @@ describe('sync', () => {
     expect(bought(next.ledger)).toBe(20);
     expect(Object.values(next.ledger.bankBalances!)[0].refreshedAt).toBe(Object.values(shown!.bankBalances!)[0].refreshedAt);
     expect(await repo.listDir(INBOX_DIR)).toHaveLength(0);
+  });
+
+  it('reads the files of two weeks at once as if the app had been open every day', async () => {
+    const repo = new FakeRepo();
+    const { a } = await twoPhones();
+    const bank = new FakeBank([{ id: 'a1', card: 'freedom', name: 'Chase Freedom', org: 'Chase Bank' }], { freedom: 12300 });
+    const day = (n: number) => addDays('2026-10-01', n);
+    for (let n = 1; n <= 24; n++) bank.buy('freedom', day(n), 10 + n ** 3 * 0.17, `SHOP ${n}`, day(n + 1));
+    const la = (await syncLedger(a.ledger, deps(repo, a, 'A'))).ledger;
+    const pub = JSON.parse(repo.files.get(PUBLIC_KEY_PATH)!.text);
+    for (let n = 10; n <= 24; n++) {
+      const file = bank.file(day(n), 30);
+      if (n === 24) file.transactions = file.transactions.filter((t) => t.id !== 'a1-t23'); // counted, but not listed yet
+      repo.set(`${INBOX_DIR}/${day(n)}.json`, JSON.stringify(await sealImport(pub.publicJwk, pub.kid, file)));
+    }
+    const res = await syncLedger(la, deps(repo, a, 'A'));
+    expect(res.imported).toBe(22);
+    expect(cardChecks(res.ledger).map((c) => c.bank)).toMatchObject([{ status: 'lag', until: day(30), difference: bank.bought[22].cents }]);
+    expect(questions(res.ledger, cardChecks(res.ledger))).toEqual([]);
+    expect(res.ledger.transactions.find((t) => t.payee === 'Starting balance')!.postings[0].amount).toBe(-12300);
   });
 
   it('purchases an older version added twice are gone on both phones after one sync, and stay gone', async () => {

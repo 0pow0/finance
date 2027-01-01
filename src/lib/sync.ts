@@ -69,10 +69,11 @@ export async function syncLedger(local: Ledger, deps: SyncDeps): Promise<SyncRes
         processed.push({ ...entry, sha: file.sha });
       } catch (e) {
         console.warn(`Skipping import ${entry.name}:`, (e as Error).message);
+        continue;
       }
+      // After each one, as if the app had been open all the time: it has to know when a card last matched.
+      merged = settleBooks(merged);
     }
-
-    merged = settleBooks(merged);
 
     let pushed = false;
     if (!remote || canonical(merged) !== canonical(remote)) {

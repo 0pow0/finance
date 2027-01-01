@@ -162,6 +162,14 @@ button.row:active { background: var(--surface-2); }
   border-radius: 11px; background: var(--c); color: #fff;
 }
 .glyph svg { width: 20px; height: 20px; }
+.settings > h3 { margin: 12px 4px -4px; color: var(--muted); font-size: 15px; font-weight: 600; letter-spacing: 0; }
+.settings > h1 + h3 { margin-top: 0; }
+.settings-foot { padding: 8px 12px 0; }
+.settings-foot > p + p { margin-top: 8px; }
+.input.inline-select { width: auto; min-height: 36px; margin: -4px -8px -4px 0; padding: 4px 30px 4px 8px; border: 0; background-color: transparent; color: var(--muted); font-size: 15px; }
+.add-row { gap: 10px; color: var(--accent); font-weight: 600; }
+.add-row svg { width: 20px; height: 20px; }
+.after-list { margin-top: 12px; }
 .settings .glyph { flex-basis: 30px; height: 30px; border-radius: 9px; }
 .settings .glyph svg { width: 18px; height: 18px; }
 .settings .row:has(> .glyph)::before { left: 58px; }

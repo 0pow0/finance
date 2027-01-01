@@ -8,7 +8,7 @@ import { Activity } from './Activity';
 import { FaceIdSheet } from './FaceId';
 import { Home } from './Home';
 import { Icon } from './looks';
-import { Settings } from './Settings';
+import { Settings, type Page } from './Settings';
 import { Setup } from './Setup';
 import { TxnEditor } from './TxnEditor';
 import { Unlock } from './Unlock';
@@ -40,6 +40,7 @@ export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [tab, setTab] = useState<Tab>('home');
+  const [page, setPage] = useState<Page | null>(null);
   const [month, setMonth] = useState(monthOf(todayISO()));
   const [editing, setEditing] = useState<Transaction | 'new' | null>(null);
   const [reviewOnly, setReviewOnly] = useState(false);
@@ -177,7 +178,7 @@ export function App() {
           )}
           <Home ledger={ledger} status={status} month={month} setMonth={setMonth} onChange={commit} later={later} setLater={setLater} reviewCount={reviewCount}
             onReview={() => { setReviewOnly(true); setTab('activity'); }}
-            person={person} setPerson={setPerson} onOpenSettings={() => setTab('settings')} onOpenTxn={setEditing} />
+            person={person} setPerson={setPerson} onOpenSettings={() => { setPage(ledger.people?.length ? 'cards' : 'people'); setTab('settings'); }} onOpenTxn={setEditing} />
         </>
       )}
       {tab === 'activity' && (
@@ -185,7 +186,7 @@ export function App() {
           onChange={commit} toast={toast} />
       )}
       {tab === 'settings' && (
-        <Settings session={session} ledger={ledger} onChange={commit} onReplace={(l) => commit(markReplaced(l))} onLock={() => lock()}
+        <Settings page={page} setPage={setPage} session={session} ledger={ledger} onChange={commit} onReplace={(l) => commit(markReplaced(l))} onLock={() => lock()}
           sync={sync}
           onErased={() => { setSession(null); setLedger(null); setScreen('setup'); }}
           autoLock={autoLock} setAutoLock={setAutoLock} toast={toast} />

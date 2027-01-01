@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { fromBeancount, toBeancount } from '../lib/beancount';
 import { cardInfo, cardTitle, groupByOwner, liveFeeds } from '../lib/cards';
 import { todayISO } from '../lib/dates';
@@ -11,6 +11,7 @@ import { checkPassphrase, eraseVault, type Session } from '../lib/vault';
 import { Sheet, categoryGroup, readFileText, saveFile } from './common';
 import { useConfirm } from './confirm';
 import { FaceIdSheet } from './FaceId';
+import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, cardParts } from './looks';
 import { describeStatus, timeAgo, type SyncControls } from './useSync';
 import { importedCount, removeUnreviewedImports } from '../lib/importer';
 
@@ -23,7 +24,33 @@ type Dialog =
   | { kind: 'faceid' }
   | { kind: 'bank'; id: string };
 
-export function Settings({ session, ledger, onChange, onReplace, onLock, onErased, autoLock, setAutoLock, toast, sync }: {
+/** A list that opens from a line of the settings. What it opens lies above it, and leads back to it. */
+export type Page = 'bank' | 'people' | 'cards' | 'categories';
+
+/** One line: what it is and how it's set. */
+function Item({ icon, color, label, hint, value, danger, onClick }: {
+  icon: ComponentProps<typeof Glyph>['name'];
+  color: string;
+  label: string;
+  hint?: string;
+  value?: ReactNode;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button className="row" onClick={onClick}>
+      <Glyph name={icon} color={color} />
+      <span className={`grow ${danger ? 'bad' : ''}`}>
+        {label}
+        {hint && <span className="tiny muted block">{hint}</span>}
+      </span>
+      {value && <span className="settings-row-value">{value}</span>}
+      <Chevron />
+    </button>
+  );
+}
+
+export function Settings({ session, ledger, onChange, onReplace, onLock, onErased, autoLock, setAutoLock, toast, sync, page, setPage }: {
   session: Session;
   sync: SyncControls;
   ledger: Ledger;
@@ -34,6 +61,8 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
   autoLock: number;
   setAutoLock: (m: number) => void;
   toast: (msg: string) => void;
+  page: Page | null;
+  setPage: (p: Page | null) => void;
 }) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const ask = useConfirm();
@@ -44,7 +73,14 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
   const hiddenCards = cardAccounts.filter((a) => a.closed);
   const unusedOwnerless = activeCards.filter((a) => !a.owner && !isAccountUsed(ledger, a.name));
   const catAccounts = ledger.accounts.filter((a) => isCategory(a.name) && !a.deleted).sort((a, b) => a.name.localeCompare(b.name));
+  const catGroups = [...new Set(catAccounts.map((a) => categoryGroup(a.name)))]
+    .sort((a, b) => Number(a === 'General') - Number(b === 'General') || a.localeCompare(b));
   const lastBackup = session.lastBackupAt ? new Date(session.lastBackupAt).toLocaleDateString() : 'never';
+
+  const bankAccounts = Object.entries(ledger.importAccounts ?? {})
+    .filter(([id]) => !ledger.lastImportAccounts || ledger.lastImportAccounts.includes(id));
+  // Escape closes only what lies on top.
+  const closePage = () => { if (!dialog) setPage(null); };
 
   async function guard(fn: () => Promise<void>) {
     try {
@@ -54,126 +90,73 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
     }
   }
 
+  const unowned = activeCards.filter((a) => !a.owner && isAccountUsed(ledger, a.name)).length;
+  const people = ledger.people ?? [];
+  const on = !!sync.device?.sync;
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
   return (
-    <div className="stack">
+    <div className="stack settings">
       <h1>Settings</h1>
 
-      <h3>Sync between phones</h3>
+      <h3>Sync</h3>
       <div className="list">
-        {sync.device?.sync ? (
+        {on ? (
           <>
             <div className="row">
-              <span className={`status-dot ${sync.status.state}`} />
-              <span className="grow small">{describeStatus(sync.status)}</span>
-              <button className="btn" disabled={sync.status.state === 'syncing'} onClick={() => void sync.syncNow()}>Sync now</button>
+              <Glyph name="sync" color={sync.status.state === 'error' ? '#e5484d' : '#2f6fed'} />
+              <span className="grow">{describeStatus(sync.status)}</span>
+              <button className="btn small-btn" disabled={sync.status.state === 'syncing'} onClick={() => void sync.syncNow()}>Sync now</button>
             </div>
-            <button className="row" onClick={() => setDialog({ kind: 'sync' })}>
-              <span className="grow">Data repo</span>
-              <span className="settings-row-value">{sync.device.sync.repo}</span>
-            </button>
+            <Item icon="file" color="#5b6b88" label="Data repo" value={sync.device!.sync!.repo} onClick={() => setDialog({ kind: 'sync' })} />
           </>
         ) : (
-          <button className="row" onClick={() => setDialog({ kind: 'sync' })}>
-            <span className="grow">Set up sync</span>
-            <span className="settings-row-value">Off</span>
-          </button>
+          <Item icon="sync" color="#2f6fed" label="Set up sync" value="Off" onClick={() => setDialog({ kind: 'sync' })} />
         )}
+        <Item icon="bank" color="#22a06b" label="Bank accounts" onClick={() => setPage('bank')}
+          value={ledger.lastImportAt ? `Updated ${timeAgo(ledger.lastImportAt)}` : on ? 'Waiting for data' : 'Needs sync'} />
       </div>
 
-      <h3>Bank import</h3>
+      <h3>Security</h3>
       <div className="list">
-        <div className="row">
-          <span className="grow small">
-            {ledger.lastImportAt
-              ? `Last bank import ${timeAgo(ledger.lastImportAt)}`
-              : sync.device?.sync
-                ? 'Waiting for the first daily import from SimpleFIN.'
-                : 'Bank import arrives through sync. Set up sync first.'}
-          </span>
-        </div>
-        {Object.entries(ledger.importAccounts ?? {})
-          .filter(([id]) => !ledger.lastImportAccounts || ledger.lastImportAccounts.includes(id))
-          .map(([id, a]) => (
-          <button className="row" key={id} onClick={() => setDialog({ kind: 'bank', id })}>
-            <span className="grow">
-              <span className="block">{a.name}</span>
-              <span className="tiny muted block">{[a.org, feedNote(ledger, a)].filter(Boolean).join(' · ')}</span>
-            </span>
-          </button>
-        ))}
-      </div>
-
-      <h3>People</h3>
-      <div className="list">
-        {(ledger.people ?? []).map((p) => (
-          <button className="row" key={p} onClick={() => setDialog({ kind: 'person', name: p })}>
-            <span className="grow">{p}</span>
-            <span className="settings-row-value">
-              {activeCards.filter((a) => a.owner === p).length} card{activeCards.filter((a) => a.owner === p).length === 1 ? '' : 's'}
-            </span>
-          </button>
-        ))}
-        <button className="row" onClick={() => setDialog({ kind: 'person' })}><span className="grow">+ Add a person</span></button>
-      </div>
-
-      <h3>Cards</h3>
-      {groupByOwner(ledger, showHidden ? cardAccounts : activeCards, (a) => a.owner).map((g) => (
-        <div key={g.owner ?? ''}>
-          {!!ledger.people?.length && <div className="day-head"><span>{g.owner ?? 'No owner yet'}</span></div>}
-          <div className="list">
-            {g.items.map((a) => (
-              <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'card', account: a })}>
-                <span className="grow">{cardTitle(ledger, a)}</span>
-                {!cardInfo(ledger, a.name).connected && <span className="settings-row-value">Not connected</span>}
-                {a.closed && <span className="badge">Hidden</span>}
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-      <div className="list">
-        <button className="row" onClick={() => setDialog({ kind: 'account', type: 'card' })}><span className="grow">+ Add a card</span></button>
-        {hiddenCards.length > 0 && (
-          <button className="row" onClick={() => setShowHidden(!showHidden)}>
-            <span className="grow small muted">{showHidden ? 'Hide' : 'Show'} {hiddenCards.length} hidden card{hiddenCards.length === 1 ? '' : 's'}</span>
-          </button>
-        )}
-      </div>
-      {unusedOwnerless.length > 0 && (
-        <button className="btn block" onClick={async () => {
-          if (await ask({
-            title: `Remove ${unusedOwnerless.length} unused card${unusedOwnerless.length === 1 ? '' : 's'}?`,
-            message: `${unusedOwnerless.map((a) => a.label).join(', ')}. These have no owner, no transactions and no bank connection.`,
-            confirmLabel: 'Remove', danger: true,
-          })) {
-            onChange(deleteAccounts(ledger, unusedOwnerless.map((a) => a.name)));
-            toast('Removed');
+        <Item icon="faceid" color="#22a06b" label="Unlock with Face ID" value={session.hasPasskey ? 'On' : 'Off'} onClick={async () => {
+          if (!session.hasPasskey) return setDialog({ kind: 'faceid' });
+          if (await ask({ title: 'Turn off Face ID?', message: 'You’ll unlock with your passphrase on this phone.', confirmLabel: 'Turn off' })) {
+            await session.disablePasskey();
+            toast('Face ID turned off');
+            setFaceIdTick((n) => n + 1);
           }
-        }}>Remove {unusedOwnerless.length} unused card{unusedOwnerless.length === 1 ? '' : 's'} without an owner</button>
-      )}
+        }} />
+        <label className="row">
+          <Glyph name="clock" color="#f07c2e" />
+          <span className="grow">Auto-lock</span>
+          <select className="input inline-select" value={autoLock} onChange={(e) => setAutoLock(Number(e.target.value))}>
+            <option value={1}>1 minute</option>
+            <option value={5}>5 minutes</option>
+            <option value={15}>15 minutes</option>
+            <option value={60}>1 hour</option>
+          </select>
+        </label>
+        <Item icon="pencil" color="#2f6fed" label="Change passphrase" onClick={() => setDialog({ kind: 'passphrase' })} />
+        <Item icon="key" color="#e0a008" label="Show household key" onClick={() => setDialog({ kind: 'reveal' })} />
+        <Item icon="lock" color="#5b6b88" label="Lock now" onClick={onLock} />
+      </div>
 
-      <h3>Categories</h3>
+      <h3>Household</h3>
       <div className="list">
-        {catAccounts.map((a) => (
-          <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'category', account: a })}>
-            <span className="grow">{a.label}</span>
-            <span className="settings-row-value">{categoryGroup(a.name)}</span>
-            {a.closed && <span className="badge">Hidden</span>}
-          </button>
-        ))}
-        <button className="row" onClick={() => setDialog({ kind: 'account', type: 'category' })}><span className="grow">+ Add a category</span></button>
+        <Item icon="people" color="#8e5bd9" label="People" value={people.length ? people.join(', ') : 'Add names'} onClick={() => setPage('people')} />
+        <Item icon="card" color="#1f5196" label="Cards" onClick={() => setPage('cards')}
+          value={unowned && people.length ? <span className="warn">{unowned === 1 ? '1 needs an owner' : `${unowned} need an owner`}</span> : String(activeCards.length)} />
+        <Item icon="tag" color="#d6409f" label="Categories" value={String(catAccounts.filter((a) => !a.closed).length)} onClick={() => setPage('categories')} />
       </div>
 
       <h3>Backup &amp; files</h3>
       <div className="list">
-        <button className="row" onClick={() => guard(async () => {
+        <Item icon="down" color="#0e9bd1" label="Download encrypted backup" hint={`Last one: ${lastBackup}`} onClick={() => guard(async () => {
           await saveFile(`household-ledger-backup-${todayISO()}.json`, await session.exportBackup(), 'application/json');
           toast('Encrypted backup saved');
-        })}>
-          <span className="grow">Download encrypted backup</span>
-          <span className="settings-row-value">Last: {lastBackup}</span>
-        </button>
-        <button className="row" onClick={() => guard(async () => {
+        })} />
+        <Item icon="back" color="#5a67e8" label="Restore from backup…" onClick={() => guard(async () => {
           const text = await readFileText('.json,application/json');
           if (!text) return;
           const restored = await session.readBackup(text);
@@ -185,21 +168,16 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
             onReplace(restored);
             toast('Backup restored');
           }
-        })}>
-          <span className="grow">Restore from backup…</span>
-        </button>
-        <button className="row" onClick={() => guard(async () => {
+        })} />
+        <Item icon="up" color="#0d9aa8" label="Export Beancount file" hint="Not encrypted" onClick={() => guard(async () => {
           if (!(await ask({
             title: 'Export unencrypted file?',
             message: 'The Beancount file is not encrypted. Only save it somewhere private, not in a shared or cloud folder.',
             confirmLabel: 'Export',
           }))) return;
           await saveFile(`household-${todayISO()}.beancount`, toBeancount(ledger), 'text/plain');
-        })}>
-          <span className="grow">Export Beancount file</span>
-          <span className="settings-row-value">unencrypted</span>
-        </button>
-        <button className="row" onClick={() => guard(async () => {
+        })} />
+        <Item icon="file" color="#8a93a6" label="Import Beancount file…" onClick={() => guard(async () => {
           const text = await readFileText('.beancount,.bean,.txt,text/plain');
           if (!text) return;
           const imported = fromBeancount(text);
@@ -211,65 +189,152 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
             onReplace(imported);
             toast('Beancount file imported');
           }
-        })}>
-          <span className="grow">Import Beancount file…</span>
-        </button>
+        })} />
       </div>
 
-      <h3>Security</h3>
+      <h3>Remove</h3>
       <div className="list">
-        <div className="row">
-          <span className="grow">Auto-lock</span>
-          <select className="input" style={{ width: 'auto', minHeight: 36 }} value={autoLock} onChange={(e) => setAutoLock(Number(e.target.value))}>
-            <option value={1}>1 minute</option>
-            <option value={5}>5 minutes</option>
-            <option value={15}>15 minutes</option>
-            <option value={60}>1 hour</option>
-          </select>
-        </div>
-        <button className="row" onClick={async () => {
-          if (!session.hasPasskey) return setDialog({ kind: 'faceid' });
-          if (await ask({ title: 'Turn off Face ID?', message: 'You’ll unlock with your passphrase on this phone.', confirmLabel: 'Turn off' })) {
-            await session.disablePasskey();
-            toast('Face ID turned off');
-            setFaceIdTick((n) => n + 1);
+        <Item icon="trash" color="#e5484d" label="Start over: remove all transactions" danger onClick={async () => {
+          if (await ask({
+            title: 'Remove all transactions?',
+            message: `This removes all ${ledger.transactions.length} transactions on both phones. People, cards, categories, budgets and bank connections stay. Bank transactions come back with the next import.`,
+            confirmLabel: 'Remove all transactions', danger: true, typeToConfirm: 'DELETE',
+          })) {
+            onChange(startOver(ledger));
+            toast('All transactions removed');
           }
-        }}>
-          <span className="grow">Unlock with Face ID</span>
-          <span className="settings-row-value">{session.hasPasskey ? 'On' : 'Off'}</span>
-        </button>
-        <button className="row" onClick={() => setDialog({ kind: 'passphrase' })}><span className="grow">Change passphrase</span></button>
-        <button className="row" onClick={() => setDialog({ kind: 'reveal' })}><span className="grow">Show household key</span></button>
-        <button className="row" onClick={onLock}><span className="grow">Lock now</span></button>
+        }} />
+        <Item icon="trash" color="#e5484d" label="Erase this phone’s ledger" danger onClick={async () => {
+          if (await ask({
+            title: 'Erase this phone’s ledger?',
+            message: 'This permanently deletes the ledger on this phone. Make sure you have a backup and your household key.',
+            confirmLabel: 'Erase', danger: true, typeToConfirm: 'DELETE',
+          })) {
+            await eraseVault();
+            onErased();
+          }
+        }} />
       </div>
 
-      <div className="notice small">
-        Your ledger is encrypted on this phone (AES-256). Backups are encrypted with your household key and can be
-        stored anywhere — they can’t be read without it.
+      <div className="tiny muted center settings-foot">
+        <p>Your ledger and its backups are encrypted (AES-256). Nobody can read them without your household key.</p>
+        <p>Household Ledger v{__APP_VERSION__} · key {session.keyId.slice(0, 8)}</p>
       </div>
 
-      <button className="btn danger block" onClick={async () => {
-        if (await ask({
-          title: 'Remove all transactions?',
-          message: `This removes all ${ledger.transactions.length} transactions on both phones. People, cards, categories, budgets and bank connections stay. Bank transactions come back with the next import.`,
-          confirmLabel: 'Remove all transactions', danger: true, typeToConfirm: 'DELETE',
-        })) {
-          onChange(startOver(ledger));
-          toast('All transactions removed');
-        }
-      }}>Start over: remove all transactions</button>
+      {page === 'bank' && (
+        <Sheet title="Bank accounts" onClose={closePage} viewOnly>
+          <div className="stack">
+            <p className="small muted">
+              {ledger.lastImportAt
+                ? `Last bank import ${timeAgo(ledger.lastImportAt)}`
+                : on
+                  ? 'Waiting for the first daily import from SimpleFIN.'
+                  : 'Bank import arrives through sync. Set up sync first.'}
+            </p>
+            {bankAccounts.length > 0 && (
+              <div className="list">
+                {bankAccounts.map(([id, a]) => {
+                  const card = ledger.accounts.find((x) => x.name === (a.account ?? a.copyOf));
+                  return (
+                    <button className="row" key={id} onClick={() => setDialog({ kind: 'bank', id })}>
+                      {card ? <CardIcon title={cardTitle(ledger, card)} /> : <Glyph name="bank" color="#8a93a6" />}
+                      <span className="grow">
+                        <span className="block">{a.name}</span>
+                        <span className="tiny muted block">{[a.org, feedNote(ledger, a)].filter(Boolean).join(' · ')}</span>
+                      </span>
+                      <Chevron />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </Sheet>
+      )}
 
-      <button className="btn danger block" onClick={async () => {
-        if (await ask({
-          title: 'Erase this phone’s ledger?',
-          message: 'This permanently deletes the ledger on this phone. Make sure you have a backup and your household key.',
-          confirmLabel: 'Erase', danger: true, typeToConfirm: 'DELETE',
-        })) {
-          await eraseVault();
-          onErased();
-        }
-      }}>Erase this phone’s ledger</button>
-      <p className="tiny muted">Household Ledger v{__APP_VERSION__} · key {session.keyId.slice(0, 8)}</p>
+      {page === 'people' && (
+        <Sheet title="People" onClose={closePage} viewOnly>
+          <div className="list">
+            {people.map((p) => (
+              <button className="row" key={p} onClick={() => setDialog({ kind: 'person', name: p })}>
+                <Avatar ledger={ledger} name={p} />
+                <span className="grow">{p}</span>
+                <span className="settings-row-value">{plural(activeCards.filter((a) => a.owner === p).length, 'card')}</span>
+                <Chevron />
+              </button>
+            ))}
+            <button className="row add-row" onClick={() => setDialog({ kind: 'person' })}><Icon name="plus" />Add a person</button>
+          </div>
+        </Sheet>
+      )}
+
+      {page === 'cards' && (
+        <Sheet title="Cards" onClose={closePage} viewOnly>
+          {groupByOwner(ledger, showHidden ? cardAccounts : activeCards, (a) => a.owner).map((g) => (
+            <div key={g.owner ?? ''}>
+              {people.length > 0 && <div className="day-head"><span>{g.owner ?? 'No owner yet'}</span></div>}
+              <div className="list">
+                {g.items.map((a) => (
+                  <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'card', account: a })}>
+                    <CardIcon title={cardTitle(ledger, a)} />
+                    <span className="grow">
+                      <span className="block">{cardParts(cardTitle(ledger, a)).name}</span>
+                      {!cardInfo(ledger, a.name).connected && <span className="tiny muted block">Not connected to a bank</span>}
+                    </span>
+                    {a.closed && <span className="badge">Hidden</span>}
+                    <Chevron />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="stack after-list">
+            <div className="list">
+              <button className="row add-row" onClick={() => setDialog({ kind: 'account', type: 'card' })}><Icon name="plus" />Add a card</button>
+              {hiddenCards.length > 0 && (
+                <button className="row" onClick={() => setShowHidden(!showHidden)}>
+                  <span className="grow muted">{showHidden ? 'Hide' : 'Show'} {plural(hiddenCards.length, 'hidden card')}</span>
+                </button>
+              )}
+            </div>
+            {unusedOwnerless.length > 0 && (
+              <button className="btn block" onClick={async () => {
+                if (await ask({
+                  title: `Remove ${plural(unusedOwnerless.length, 'unused card')}?`,
+                  message: `${unusedOwnerless.map((a) => a.label).join(', ')}. These have no owner, no transactions and no bank connection.`,
+                  confirmLabel: 'Remove', danger: true,
+                })) {
+                  onChange(deleteAccounts(ledger, unusedOwnerless.map((a) => a.name)));
+                  toast('Removed');
+                }
+              }}>Remove {plural(unusedOwnerless.length, 'unused card')} without an owner</button>
+            )}
+          </div>
+        </Sheet>
+      )}
+
+      {page === 'categories' && (
+        <Sheet title="Categories" onClose={closePage} viewOnly>
+          {catGroups.map((g) => (
+            <div key={g}>
+              <div className="day-head"><span>{g}</span></div>
+              <div className="list">
+                {catAccounts.filter((a) => categoryGroup(a.name) === g).map((a) => (
+                  <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'category', account: a })}>
+                    <CategoryIcon account={a.name} />
+                    <span className="grow">{a.label}</span>
+                    {a.closed && <span className="badge">Hidden</span>}
+                    <Chevron />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="list after-list">
+            <button className="row add-row" onClick={() => setDialog({ kind: 'account', type: 'category' })}><Icon name="plus" />Add a category</button>
+          </div>
+        </Sheet>
+      )}
 
       {dialog?.kind === 'account' && (
         <AccountSheet ledger={ledger} type={dialog.type} account={dialog.account} onClose={() => setDialog(null)}

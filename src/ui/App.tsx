@@ -5,9 +5,9 @@ import { applyCategoryToSimilar, tidy } from '../lib/importer';
 import { faceIdReady } from '../lib/passkey';
 import { loadVault, requestPersistence, type Session } from '../lib/vault';
 import { Activity } from './Activity';
-import { Icon } from './common';
 import { FaceIdSheet } from './FaceId';
 import { Home } from './Home';
+import { Icon } from './looks';
 import { Settings } from './Settings';
 import { Setup } from './Setup';
 import { TxnEditor } from './TxnEditor';
@@ -158,26 +158,24 @@ export function App() {
     ? (Date.now() - new Date(session.lastBackupAt).getTime()) / 86_400_000
     : Infinity;
 
+  const broken = sync.status.state === 'error';
+  const status = !sync.device?.sync ? <p className="sync-line">{ledger.title}</p> : (
+    <button className={`sync-line ${broken ? 'bad' : ''}`} onClick={() => (broken ? setTab('settings') : void sync.syncNow())}>
+      <span className={`status-dot ${sync.status.state}`} />{ledger.title} · {broken ? 'Sync problem' : describeStatus(sync.status)}
+    </button>
+  );
+
   return (
     <div className="app">
       {tab === 'home' && (
         <>
-          <div className="spread">
-            <h1>{ledger.title}</h1>
-            {sync.device?.sync && (
-              <button className={`btn link small sync-status ${sync.status.state === 'error' ? 'bad' : 'muted'}`}
-                onClick={() => (sync.status.state === 'error' ? setTab('settings') : void sync.syncNow())}>
-                {sync.status.state === 'error' ? 'Sync problem' : describeStatus(sync.status)}
-              </button>
-            )}
-          </div>
           {!sync.device?.sync && ledger.transactions.length > 0 && daysSinceBackup > 7 && (
             <button className="card notice small" onClick={() => setTab('settings')}>
               {session.lastBackupAt ? 'It’s been over a week since your last backup.' : 'You haven’t made a backup yet.'}{' '}
               Turn on sync (Settings → Sync) or download an encrypted backup weekly.
             </button>
           )}
-          <Home ledger={ledger} month={month} setMonth={setMonth} onChange={commit} later={later} setLater={setLater} reviewCount={reviewCount}
+          <Home ledger={ledger} status={status} month={month} setMonth={setMonth} onChange={commit} later={later} setLater={setLater} reviewCount={reviewCount}
             onReview={() => { setReviewOnly(true); setTab('activity'); }}
             person={person} setPerson={setPerson} onOpenSettings={() => setTab('settings')} onOpenTxn={setEditing} />
         </>
@@ -223,14 +221,14 @@ export function App() {
 
       <nav className="tabbar">
         <div className="tabbar-inner">
-          <button className={tab === 'home' ? 'on' : ''} onClick={() => setTab('home')}><Icon name="home" />Home</button>
-          <button className={tab === 'activity' ? 'on' : ''} onClick={() => { setReviewOnly(false); setTab('activity'); }}>
-            <Icon name="list" />Activity
-          </button>
-          <button className="add" aria-label="Add spending" onClick={() => setEditing('new')}>
-            <span className="add-icon"><Icon name="plus" /></span>Add
-          </button>
-          <button className={tab === 'settings' ? 'on' : ''} onClick={() => setTab('settings')}><Icon name="gear" />Settings</button>
+          <div className="tabs">
+            <button className={tab === 'home' ? 'on' : ''} onClick={() => setTab('home')}><Icon name="home" />Home</button>
+            <button className={tab === 'activity' ? 'on' : ''} onClick={() => { setReviewOnly(false); setTab('activity'); }}>
+              <Icon name="list" />Activity
+            </button>
+            <button className={tab === 'settings' ? 'on' : ''} onClick={() => setTab('settings')}><Icon name="gear" />Settings</button>
+          </div>
+          <button className="add" aria-label="Add spending" onClick={() => setEditing('new')}><Icon name="plus" /></button>
         </div>
       </nav>
     </div>

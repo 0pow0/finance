@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { describePasskeyError, passkeySecret } from '../lib/passkey';
 import { checkPassphrase, eraseVault, loadVault, resetPassphrase, unlockVault, unlockWithPasskey, type Session } from '../lib/vault';
-import { Icon } from './common';
+import { Icon } from './looks';
 import { useConfirm } from './confirm';
 
 /** After Face ID's window closed, how long (ms) the app counts as still being in front. */

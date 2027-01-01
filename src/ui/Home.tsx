@@ -11,11 +11,14 @@ import {
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
 import { cardChecks } from '../lib/settle';
 import { CardCheck } from './CardCheck';
-import { AlikeNote, Icon, Sheet, categories, shortDate } from './common';
+import { AlikeNote, Sheet, categories, shortDate } from './common';
+import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, categoryLook, colored, cardParts } from './looks';
 import { Questions } from './Questions';
 
-export function Home({ ledger, month, setMonth, onChange, later, setLater, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
+export function Home({ ledger, status, month, setMonth, onChange, later, setLater, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
   ledger: Ledger;
+  /** Whose ledger it is, and when it was last synced. */
+  status: ReactNode;
   month: string;
   setMonth: (m: string) => void;
   onChange: (l: Ledger) => void;
@@ -46,17 +49,23 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
   const shown = current ? balances.filter((c) => c.account.owner === current) : balances;
   const [editing, setEditing] = useState<{ account?: string } | null>(null);
   const thisMonth = monthOf(todayISO());
-  const left = report.totalAvailable - report.rows
-    .filter((r) => !report.rows.some((p) => p.account !== r.account && r.account.startsWith(p.account + ':')))
-    .reduce((s, r) => s + r.spent, 0);
+  // A budget inside another one is in that one's numbers already.
+  const topRows = report.rows.filter((r) => !report.rows.some((p) => p.account !== r.account && r.account.startsWith(p.account + ':')));
+  const left = report.totalAvailable - topRows.reduce((s, r) => s + r.spent, 0);
+  const included = [pending !== 0 && `${formatUSD(pending)} pending`, kept !== 0 && `${formatUSD(kept)} added by hand`].filter(Boolean);
 
   return (
     <div className="stack">
-      <div className="spread">
-        <button className="btn link" aria-label="Previous month" onClick={() => setMonth(addMonths(month, -1))}><Icon name="chevL" /></button>
-        <h2>{monthLabel(month)}</h2>
-        <button className="btn link" aria-label="Next month" disabled={month >= thisMonth} onClick={() => setMonth(addMonths(month, 1))}><Icon name="chevR" /></button>
-      </div>
+      <header>
+        <div className="top">
+          <h1>{monthLabel(month)}</h1>
+          <div className="hstack">
+            <button className="round-btn" aria-label="Previous month" onClick={() => setMonth(addMonths(month, -1))}><Icon name="chevL" /></button>
+            <button className="round-btn" aria-label="Next month" disabled={month >= thisMonth} onClick={() => setMonth(addMonths(month, 1))}><Icon name="chevR" /></button>
+          </div>
+        </div>
+        {status}
+      </header>
 
       {views.length > 0 && (
         <div className="seg" role="tablist" aria-label="Whose spending">
@@ -67,40 +76,52 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
         </div>
       )}
 
-      <Questions ledger={ledger} balances={balances} later={later} setLater={setLater} onChange={onChange} onCheck={setViewingCard} />
-      <OldData ledger={ledger} balances={shown} person={current} />
-
-      {reviewCount > 0 && !current && (
-        <button className="card spread" onClick={onReview}>
-          <span><strong>{reviewCount}</strong> new transaction{reviewCount === 1 ? '' : 's'} to review</span>
-          <span className="badge review">Review</span>
-        </button>
-      )}
-
-      {current ? <PersonView ledger={view} month={month} person={current} total={byPerson.get(current) ?? 0}
-        familyTotal={report.totalSpent} onPick={setViewing}
-        check={<CheckLine ledger={ledger} cards={shown} />}
-        cards={<CardsSection ledger={ledger} balances={shown} person={current} onPick={setViewingCard} />} /> : (<>
-      <div className="card stack">
-        <div className="spread">
-          <div>
-            <p className="muted small">Spent</p>
-            <p className="big-number">{formatUSD(report.totalSpent)}</p>
-            {pending !== 0 && <p className="tiny muted">Includes {formatUSD(pending)} pending</p>}
-            {kept !== 0 && <p className="tiny muted">Includes {formatUSD(kept)} added by hand</p>}
-            {byHand !== 0 && <p className="tiny muted">Not counted: {formatUSD(byHand)} added by hand</p>}
-          </div>
-          {report.rows.length > 0 && (
-            <div className="right">
-              <p className="muted small">{left < 0 ? 'Over budget' : 'Left in budgets'}</p>
-              <p className={`mid-number ${left < 0 ? 'bad' : ''}`}>{formatUSD(Math.abs(left))}</p>
+      {current ? (
+        <TotalCard label={current === SHARED ? 'Shared cards spent' : `${current} spent`} total={byPerson.get(current) ?? 0}
+          parts={categorySpending(view, month, current)}>
+          {report.totalSpent > 0 && (
+            <div className="spread">
+              <span className="muted small">Share of family</span>
+              <span className="mid-number">{Math.round(((byPerson.get(current) ?? 0) / report.totalSpent) * 100)}%</span>
             </div>
           )}
-        </div>
-        <CheckLine ledger={ledger} cards={shown} />
-      </div>
+          {pendingSpent(view, month, current) !== 0 && <p className="tiny muted">Includes {formatUSD(pendingSpent(view, month, current))} pending</p>}
+          {ledger.accounts.some((a) => isCard(a.name) && a.owner === current && !a.closed && !a.deleted)
+            ? <CheckLine ledger={ledger} cards={shown} />
+            : <p className="tiny muted">No cards assigned yet (Settings → Cards).</p>}
+        </TotalCard>
+      ) : (
+        <TotalCard label="Spent" total={report.totalSpent} parts={[...topRows, ...report.unbudgeted]}>
+          {report.rows.length > 0 && (
+            <div className="spread">
+              <span className="muted small">{left < 0 ? 'Over budget' : 'Left in budgets'}</span>
+              <span className={`mid-number ${left < 0 ? 'bad' : 'good'}`}>{formatUSD(Math.abs(left))}</span>
+            </div>
+          )}
+          {included.length > 0 && <p className="tiny muted">Includes {included.join(' and ')}</p>}
+          {byHand !== 0 && <p className="tiny muted">Not counted: {formatUSD(byHand)} added by hand</p>}
+          <CheckLine ledger={ledger} cards={shown} />
+        </TotalCard>
+      )}
 
-      <ByPerson ledger={ledger} byPerson={byPerson} views={views} total={report.totalSpent}
+      <OldData ledger={ledger} balances={shown} person={current} />
+      <Questions ledger={ledger} balances={balances} later={later} setLater={setLater} onChange={onChange} onCheck={setViewingCard} />
+
+      {reviewCount > 0 && !current && (
+        <div className="list">
+          <button className="row" onClick={onReview}>
+            <Glyph name="check" color="#2f6fed" />
+            <span className="grow"><strong>{reviewCount}</strong> new transaction{reviewCount === 1 ? '' : 's'} to review</span>
+            <Chevron />
+          </button>
+        </div>
+      )}
+
+      {current ? (
+        <PersonView ledger={view} month={month} person={current} onPick={setViewing}
+          cards={<CardsSection ledger={ledger} balances={shown} person={current} onPick={setViewingCard} />} />
+      ) : (<>
+      <ByPerson ledger={ledger} byPerson={byPerson} views={views}
         onPick={setPerson} onOpenSettings={onOpenSettings} />
 
       <div className="section-head">
@@ -123,6 +144,7 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
           <div className="list">
             {report.unbudgeted.map((u) => (
               <button className="row" key={u.account} onClick={() => setViewing(u.account)}>
+                <CategoryIcon account={u.account} />
                 <span className="grow title">{accountLabel(ledger, u.account)}</span>
                 <span className="amt">{formatUSD(u.spent)}</span>
               </button>
@@ -159,25 +181,48 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
   );
 }
 
+/** What was spent in the month, and a strip that shows what it went to. */
+function TotalCard({ label, total, parts, children }: {
+  label: string;
+  total: number;
+  parts: Array<{ account: string; spent: number }>;
+  children: ReactNode;
+}) {
+  const sorted = parts.filter((p) => p.spent > 0).sort((a, b) => b.spent - a.spent);
+  return (
+    <div className="card total-card stack">
+      <div>
+        <p className="muted small">{label}</p>
+        <p className="big-number">{formatUSD(total)}</p>
+      </div>
+      {sorted.length > 1 && (
+        <div className="split" aria-hidden>
+          {sorted.map((p) => <span key={p.account} style={{ ...colored(categoryLook(p.account).color), flexGrow: p.spent }} />)}
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
 function BudgetLine({ ledger, row, onClick }: { ledger: Ledger; row: BudgetRow; onClick: () => void }) {
   const pct = row.available > 0 ? Math.min(100, (row.spent / row.available) * 100) : row.spent > 0 ? 100 : 0;
   const state = row.remaining < 0 ? 'over' : pct >= 85 ? 'warn' : '';
   return (
     <button className="row" onClick={onClick}>
-      <div className="grow stack" style={{ gap: 6 }}>
+      <CategoryIcon account={row.account} />
+      <div className="grow stack" style={{ gap: 7 }}>
         <div className="spread">
-          <span className="title">
-            {accountLabel(ledger, row.account)}
-            {row.mode === 'rollover' && row.carried !== 0 && (
-              <span className="tiny muted"> · {row.carried > 0 ? '+' : ''}{formatUSD(row.carried)} rolled over</span>
-            )}
-          </span>
-          <span className={`amt small ${row.remaining < 0 ? 'bad' : ''}`}>
+          <span className="title">{accountLabel(ledger, row.account)}</span>
+          <span className={`amt ${row.remaining < 0 ? 'bad' : ''}`}>
             {row.remaining < 0 ? `${formatUSD(-row.remaining)} over` : `${formatUSD(row.remaining)} left`}
           </span>
         </div>
         <div className={`bar ${state}`}><div style={{ width: `${pct}%` }} /></div>
-        <span className="tiny muted">{formatUSD(row.spent)} of {formatUSD(row.available)}</span>
+        <span className="tiny muted">
+          {formatUSD(row.spent)} of {formatUSD(row.available)}
+          {row.mode === 'rollover' && row.carried !== 0 && ` · ${row.carried > 0 ? '+' : ''}${formatUSD(row.carried)} rolled over`}
+        </span>
       </div>
     </button>
   );
@@ -243,11 +288,10 @@ function BudgetEditor({ ledger, account, month, onSave, onClose }: {
   );
 }
 
-function ByPerson({ ledger, byPerson, views, total, onPick, onOpenSettings }: {
+function ByPerson({ ledger, byPerson, views, onPick, onOpenSettings }: {
   ledger: Ledger;
   byPerson: Map<string, number>;
   views: string[];
-  total: number;
   onPick: (p: string) => void;
   onOpenSettings: () => void;
 }) {
@@ -262,72 +306,41 @@ function ByPerson({ ledger, byPerson, views, total, onPick, onOpenSettings }: {
   const unassigned = byPerson.get('') ?? 0;
   const cardsWithoutOwner = ledger.accounts.filter((a) => isCard(a.name) && !a.closed && !a.deleted && !a.owner && isAccountUsed(ledger, a.name)).length;
   return (
-    <>
-      <h3>By person</h3>
-      <div className="list">
-        {views.map((p) => {
-          const amt = byPerson.get(p) ?? 0;
-          const pct = total > 0 ? Math.max(0, Math.min(100, (amt / total) * 100)) : 0;
-          return (
-            <button className="row" key={p} onClick={() => onPick(p)}>
-              <div className="grow stack" style={{ gap: 6 }}>
-                <div className="spread">
-                  <span className="title">{p}</span>
-                  <span className="amt">{formatUSD(amt)}</span>
-                </div>
-                <div className="bar person"><div style={{ width: `${pct}%` }} /></div>
-              </div>
-            </button>
-          );
-        })}
-        {(unassigned !== 0 || cardsWithoutOwner > 0) && (
-          <button className="row" onClick={onOpenSettings}>
-            <div className="grow">
-              <div className="title">No owner yet</div>
-              {cardsWithoutOwner > 0 && (
-                <div className="tiny muted">{cardsWithoutOwner === 1 ? '1 card needs an owner' : `${cardsWithoutOwner} cards need an owner`}</div>
-              )}
-            </div>
-            <span className="amt">{formatUSD(unassigned)}</span>
-          </button>
-        )}
-      </div>
-    </>
+    <div className="tiles">
+      {views.map((p) => (
+        <button className="card tile" key={p} onClick={() => onPick(p)}>
+          <span className="hstack"><Avatar ledger={ledger} name={p} /><span className="title">{p}</span></span>
+          <span className="mid-number">{formatUSD(byPerson.get(p) ?? 0)}</span>
+        </button>
+      ))}
+      {(unassigned !== 0 || cardsWithoutOwner > 0) && (
+        <button className="card tile wide" onClick={onOpenSettings}>
+          <Avatar ledger={ledger} />
+          <span className="grow">
+            <span className="title">No owner yet</span>
+            {cardsWithoutOwner > 0 && (
+              <span className="tiny muted">{cardsWithoutOwner === 1 ? '1 card needs an owner' : `${cardsWithoutOwner} cards need an owner`}</span>
+            )}
+          </span>
+          <span className="amt">{formatUSD(unassigned)}</span>
+        </button>
+      )}
+    </div>
   );
 }
 
-function PersonView({ ledger, month, person, total, familyTotal, check, cards, onPick }: {
+function PersonView({ ledger, month, person, cards, onPick }: {
   ledger: Ledger;
   month: string;
   person: string;
-  total: number;
-  familyTotal: number;
-  /** Whether their cards match the bank, and the cards with what they owe. */
-  check: ReactNode;
+  /** Their cards with what they owe. */
   cards: ReactNode;
   onPick: (account: string) => void;
 }) {
   const cats = categorySpending(ledger, month, person);
   const max = Math.max(1, ...cats.map((c) => c.spent));
-  const hasCards = ledger.accounts.some((a) => isCard(a.name) && a.owner === person && !a.closed && !a.deleted);
   return (
     <>
-      <div className="card stack">
-        <div className="spread">
-          <div>
-            <p className="muted small">{person === SHARED ? 'Shared cards spent' : `${person} spent`}</p>
-            <p className="big-number">{formatUSD(total)}</p>
-            {pendingSpent(ledger, month, person) !== 0 && <p className="tiny muted">Includes {formatUSD(pendingSpent(ledger, month, person))} pending</p>}
-          </div>
-          {familyTotal > 0 && (
-            <div className="right">
-              <p className="muted small">Share of family</p>
-              <p className="mid-number">{Math.round((total / familyTotal) * 100)}%</p>
-            </div>
-          )}
-        </div>
-        {hasCards ? check : <p className="tiny muted">No cards assigned yet (Settings → Cards).</p>}
-      </div>
       <h3>By category</h3>
       {cats.length === 0 ? (
         <div className="card muted small">No spending this month.</div>
@@ -335,12 +348,13 @@ function PersonView({ ledger, month, person, total, familyTotal, check, cards, o
         <div className="list">
           {cats.map((c) => (
             <button className="row" key={c.account} onClick={() => onPick(c.account)}>
-              <div className="grow stack" style={{ gap: 6 }}>
+              <CategoryIcon account={c.account} />
+              <div className="grow stack" style={{ gap: 7 }}>
                 <div className="spread">
                   <span className="title">{accountLabel(ledger, c.account)}</span>
                   <span className="amt">{formatUSD(c.spent)}</span>
                 </div>
-                <div className="bar person"><div style={{ width: `${Math.max(0, (c.spent / max) * 100)}%` }} /></div>
+                <div className="bar" style={colored(categoryLook(c.account).color)}><div style={{ width: `${Math.max(0, (c.spent / max) * 100)}%` }} /></div>
               </div>
             </button>
           ))}
@@ -514,9 +528,13 @@ function CardsSection({ ledger, balances, person, onPick }: {
               ].filter(Boolean);
               return (
                 <button className="row" key={c.account.name} onClick={() => onPick(c.account.name)}>
+                  <CardIcon title={cardTitle(ledger, c.account)} />
                   <div className="grow">
-                    <div className="title full">{cardTitle(ledger, c.account)}</div>
-                    <div className={`tiny ${st.cls}`}>{st.text}{pending ? <span className="muted"> · {formatUSD(pending)} pending</span> : null}</div>
+                    <div className="title full">{cardParts(cardTitle(ledger, c.account)).name}</div>
+                    <div className="tiny bits">
+                      <span className={st.cls}>{st.text}</span>
+                      {pending !== 0 && <span className="muted">{formatUSD(pending)} pending</span>}
+                    </div>
                     {facts.length > 0 && <div className="tiny muted">{facts.join(' · ')}</div>}
                   </div>
                   <span className="amt">{formatUSD(c.owed)}</span>

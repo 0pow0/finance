@@ -1,0 +1,145 @@
+// What things look like: the icons, and a color for each category, person and card.
+
+import type { CSSProperties } from 'react';
+import { SHARED, type Ledger } from '../lib/ledger';
+
+/** Drawn with lines in a box of 24 by 24. */
+const PATHS: Record<string, string> = {
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
+  list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+  plus: 'M12 5v14M5 12h14',
+  gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  chevL: 'M15 18l-6-6 6-6',
+  chevR: 'M9 18l6-6-6-6',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16.2 16.2 21 21',
+  warning: 'M12 4 2.8 20h18.4zM12 10v4.5M12 17.2h.01',
+  question: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.6 9.4a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2.9-1.2 1.8M12 16.6h.01',
+  faceid: 'M3 8V6a3 3 0 0 1 3-3h2M16 3h2a3 3 0 0 1 3 3v2M21 16v2a3 3 0 0 1-3 3h-2M8 21H6a3 3 0 0 1-3-3v-2M8.5 8.8v1.7M15.5 8.8v1.7M12.2 8.8v4.4h-1M8.7 15.6c2 1.7 4.6 1.7 6.6 0',
+  lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
+  key: 'M8 20a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM10.9 13.1 20 4M16.5 7.5l3 3M14 10l2 2',
+  clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5V12l3 2',
+  pencil: 'M4 20l1-4.5L16.5 4a2 2 0 0 1 2.8 0l.7.7a2 2 0 0 1 0 2.8L8.5 19z',
+  sync: 'M20 11.5A8 8 0 0 0 6 6.8L4 9M4 4v5h5M4 12.5a8 8 0 0 0 14 4.7l2-2.2M20 20v-5h-5',
+  back: 'M4 5v5h5M4.6 10A8 8 0 1 1 4 13.5',
+  up: 'M12 15V4M8 8l4-4 4 4M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6',
+  down: 'M12 4v11M8 11l4 4 4-4M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4',
+  file: 'M6 3h8l5 5v13H6zM14 3v5h5',
+  trash: 'M4 7h16M9 7V4.5h6V7M6 7l1 13.5h10L18 7M10 11v5.5M14 11v5.5',
+  people: 'M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.2a6.5 6.5 0 0 1 3 5.8',
+  card: 'M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M7 15h3',
+  bank: 'M3.5 9.5 12 4l8.5 5.5zM5.5 10v7M10 10v7M14 10v7M18.5 10v7M3.5 20h17',
+  swap: 'M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4',
+  // categories
+  cart: 'M3 4h2.2l2.3 11.2a1.5 1.5 0 0 0 1.5 1.2h8.3a1.5 1.5 0 0 0 1.5-1.2L20.5 8H6M9.5 20.2h.01M17 20.2h.01',
+  fork: 'M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21V3c-2.2 1-3.5 3.6-3.5 7 0 2 1.2 3 3.5 3',
+  cup: 'M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10.5h1.5a2.5 2.5 0 0 1 0 5H17M8 3v2.5M12.5 3v2.5',
+  fuel: 'M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h12M4 11h10M14 8l3.5 3v6a1.6 1.6 0 0 0 3.2 0V9L17.5 6',
+  parking: 'M8 20V4h5.5a4.5 4.5 0 0 1 0 9H8',
+  car: 'M4 16v-3.5L6 7.4A2 2 0 0 1 7.9 6h8.2A2 2 0 0 1 18 7.4l2 5.1V16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4.5 12h15M7 17v2M17 17v2',
+  bolt: 'M13 2 5 13.5h6L10.5 22 19 10h-6z',
+  house: 'M4 11.2 12 4l8 7.2V20H4zM10 20v-5h4v5',
+  bag: 'M5.5 8h13l1 12.5h-15zM8.5 8V7a3.5 3.5 0 0 1 7 0v1',
+  shirt: 'M8.5 3 3 6l1.8 4.4L7 9.5V21h10V9.5l2.2.9L21 6l-5.5-3a3.5 3.5 0 0 1-7 0z',
+  heart: 'M12 20.5S3.5 15.6 3.5 9.4A4.6 4.6 0 0 1 12 7a4.6 4.6 0 0 1 8.5 2.4c0 6.2-8.5 11.1-8.5 11.1z',
+  ticket: 'M3 9V6.5h18V9a3 3 0 0 0 0 6v2.5H3V15a3 3 0 0 0 0-6zM14 7v2M14 11.5v1M14 15v2',
+  repeat: 'M4 11a6.5 6.5 0 0 1 6.5-6.5H19M16 1.5l3 3-3 3M20 13a6.5 6.5 0 0 1-6.5 6.5H5M8 22.5l-3-3 3-3',
+  plane: 'M10.2 13.8 3 11.5l1.5-1.5 6.5.6 5-5a2 2 0 0 1 2.9 2.9l-5 5 .6 6.5L13 21.5z',
+  gift: 'M4 12h16v9H4zM3 8h18v4H3zM12 8v13M12 8C9.5 8 7 7.2 7 5.2 7 3.8 8 3 9.2 3 11 3 12 5.2 12 8zM12 8c2.5 0 5-.8 5-2.8C17 3.8 16 3 14.8 3 13 3 12 5.2 12 8z',
+  sparkle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16v4M17 18h4',
+  percent: 'M18 6 6 18M9 7.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM19 16.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
+  dots: 'M6 12h.01M12 12h.01M18 12h.01',
+  tag: 'M3.5 12.5v-8a1 1 0 0 1 1-1h8l8 8a1.5 1.5 0 0 1 0 2.1l-6.9 6.9a1.5 1.5 0 0 1-2.1 0zM8 8h.01',
+};
+
+export function Icon({ name }: { name: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'dots' ? 3.2 : 2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
+
+/** Sets the color that the styles use for an icon, a bar or a card. */
+export const colored = (color: string) => ({ '--c': color }) as CSSProperties;
+
+/** At the end of a row that opens something. */
+export const Chevron = () => <span className="chev"><Icon name="chevR" /></span>;
+
+/** An icon on a square in its color. */
+export function Glyph({ name, color }: { name: string; color: string }) {
+  return <span className="glyph" style={colored(color)}><Icon name={name} /></span>;
+}
+
+/** Icon and color by what a category is called, tried from top to bottom. */
+const CATEGORIES: Array<[RegExp, string, string]> = [
+  [/grocer/i, 'cart', '#22a06b'],
+  [/coffee|cafe|\btea\b/i, 'cup', '#a0643c'],
+  [/dining|restaurant|takeout|food/i, 'fork', '#f07c2e'],
+  [/\bgas\b|fuel/i, 'fuel', '#e5484d'],
+  [/parking|toll/i, 'parking', '#5b6b88'],
+  [/rideshare|taxi|transport|\bcar\b|auto/i, 'car', '#0e9bd1'],
+  [/utilit|internet|phone/i, 'bolt', '#e0a008'],
+  [/cloth|shoes/i, 'shirt', '#b048c8'],
+  [/shopping/i, 'bag', '#d6409f'],
+  [/health|medical|pharmacy|doctor/i, 'heart', '#f0617a'],
+  [/entertain|movie|game/i, 'ticket', '#7c5cff'],
+  [/subscri/i, 'repeat', '#5a67e8'],
+  [/travel|flight|hotel/i, 'plane', '#0d9aa8'],
+  [/gift|donat/i, 'gift', '#e2557b'],
+  [/personal|beauty|hair/i, 'sparkle', '#e07aa8'],
+  [/\bfee|interest|\btax/i, 'percent', '#7a8599'],
+  [/home|suppl|\brent\b|furnit/i, 'house', '#8b6fd6'],
+  [/misc|other/i, 'dots', '#8a93a6'],
+];
+
+/** For a category no rule knows: always the same color for the same name. */
+const SPARE = ['#0e9bd1', '#8b6fd6', '#d6409f', '#22a06b', '#e0a008', '#5a67e8', '#e2557b', '#0d9aa8'];
+const spare = (name: string) => SPARE[[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 9973, 7) % SPARE.length];
+
+/** "Expenses:Food:Dining" goes by "Dining", and by "Food" if that says nothing. */
+export function categoryLook(account: string): { name: string; color: string } {
+  for (const part of account.split(':').slice(1).reverse()) {
+    const rule = CATEGORIES.find(([words]) => words.test(part.replace(/-/g, ' ')));
+    if (rule) return { name: rule[1], color: rule[2] };
+  }
+  return { name: 'tag', color: spare(account) };
+}
+
+export const CategoryIcon = ({ account }: { account: string }) => <Glyph {...categoryLook(account)} />;
+
+const PEOPLE = ['#2f6fed', '#0f9f8f', '#8e5bd9', '#d97b16', '#d6409f'];
+
+export function Avatar({ ledger, name }: { ledger: Ledger; name?: string }) {
+  const i = name ? (ledger.people ?? []).indexOf(name) : -1;
+  const color = i >= 0 ? PEOPLE[i % PEOPLE.length] : name === SHARED ? '#5b6b88' : '#8a93a6';
+  return <span className="avatar" style={colored(color)} aria-hidden>{name ? [...name][0].toUpperCase() : '?'}</span>;
+}
+
+/** The color of a card by its name, the more exact ones first. */
+const CARDS: Array<[RegExp, string]> = [
+  [/reserve/i, '#1d2b49'],
+  [/sapphire/i, '#1f5196'],
+  [/freedom/i, '#3a86c8'],
+  [/platinum/i, '#7f8a9a'],
+  [/gold/i, '#b0842c'],
+  [/amex|american express/i, '#2e77bb'],
+  [/discover/i, '#dd6f22'],
+  [/costco|citi/i, '#0f5c99'],
+  [/capital one|venture|savor|quicksilver/i, '#a5343f'],
+  [/apple/i, '#8b93a0'],
+  [/bilt/i, '#2c2d31'],
+  [/chase/i, '#1e5fb3'],
+];
+
+/** "Chase Freedom ••5678" in its two parts. */
+export function cardParts(title: string): { name: string; digits: string } {
+  const m = /^(.*?)\s*••(\d{4,5})$/.exec(title);
+  return m ? { name: m[1], digits: m[2] } : { name: title, digits: '' };
+}
+
+/** A small card in its color, with the last digits of its number. */
+export function CardIcon({ title }: { title: string }) {
+  const { name, digits } = cardParts(title);
+  return <span className="mini-card" style={colored(CARDS.find(([words]) => words.test(name))?.[1] ?? '#5b6b88')}>{digits}</span>;
+}

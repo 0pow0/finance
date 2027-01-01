@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import { createPasskey, describePasskeyError, passkeySecret } from '../lib/passkey';
 import type { Session } from '../lib/vault';
-import { Icon, Sheet } from './common';
+import { Sheet } from './common';
+import { Icon } from './looks';
 
 export function FaceIdSheet({ session, known, onClose, onNever, onDone }: {
   session: Session;

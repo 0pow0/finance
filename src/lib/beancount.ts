@@ -2,13 +2,17 @@
 // The writer produces files that pass `bean-check`. The reader understands the subset
 // this app writes, plus common hand-written forms (elided posting amounts, comments, tags).
 
-import { cardBalances } from './balances';
+import { cardBalances, type CardBalance } from './balances';
+import { FALLBACK } from './classify';
 import { addDays } from './dates';
+import { notPosted, on } from './doubles';
 import { centsToDecimal, parseCents } from './money';
 import {
   LEDGER_VERSION,
+  isCard,
   isValidAccountName,
   newId,
+  simpleTxn,
   type Account,
   type BudgetEntry,
   type Ledger,
@@ -25,7 +29,52 @@ function tagify(tag: string): string {
   return tag.replace(/[^A-Za-z0-9_/.-]/g, '-');
 }
 
+interface Entry {
+  t: Transaction;
+  /** The bank's balance has it, but it hasn't posted yet. */
+  pending?: boolean;
+  /** The day it was bought, when it is listed on another day. */
+  bought?: string;
+}
+
+/**
+ * The transactions as the balance checks should count them. What hasn't posted yet counts only if the
+ * bank's balance has it: those go before the check, the others after it.
+ */
+function entries(ledger: Ledger, checks: CardBalance[]): Entry[] {
+  const out = new Map<string, Entry>(ledger.transactions.map((t) => [t.id, { t }]));
+  for (const { account: { name: card }, bank } of checks) {
+    if (!bank) continue;
+    const inBalance = bank.status === 'pending';
+    const early = notPosted(ledger, card);
+    for (const [t, shown] of early) {
+      const counts = inBalance && !!shown;
+      const date = counts === (t.date <= bank.asOf) ? t.date : counts ? bank.asOf : addDays(bank.asOf, 1);
+      if (date !== t.date) out.set(t.id, { t: { ...t, date }, bought: t.date });
+    }
+    if (!inBalance) continue;
+    const entered = new Set(early.map(([, shown]) => shown));
+    const left = bank.pending + early.reduce((s, [t, shown]) => (shown ? s + on(card, t) : s), 0);
+    let items = (ledger.pendingCharges?.[card]?.items ?? []).filter((x) => !entered.has(x));
+    if (items.reduce((s, x) => s + x.amount, 0) !== left) {
+      items = [{ id: `${card}:pending`, date: bank.asOf, payee: 'Pending charges', description: '', amount: left, category: FALLBACK }];
+    }
+    for (const x of items) {
+      if (!x.amount) continue;
+      const date = x.date < bank.asOf ? x.date : bank.asOf;
+      const t = simpleTxn({
+        date, payee: x.payment ? 'Card payment' : x.payee, narration: x.description === x.payee ? '' : x.description, amount: x.amount,
+        card, category: x.payment ? 'Assets:Bank:Checking' : x.category, source: 'simplefin', flag: '!',
+      });
+      out.set(x.id, { t: { ...t, id: x.id }, pending: true, ...(date !== x.date ? { bought: x.date } : {}) });
+    }
+  }
+  return [...out.values()].sort((a, b) => (a.t.date < b.t.date ? -1 : a.t.date > b.t.date ? 1 : 0));
+}
+
 export function toBeancount(ledger: Ledger): string {
+  const checks = cardBalances(ledger);
+  const txns = entries(ledger, checks);
   const out: string[] = [];
   out.push(`option "title" ${quote(ledger.title)}`);
   out.push(`option "operating_currency" "${ledger.currency}"`);
@@ -33,7 +82,7 @@ export function toBeancount(ledger: Ledger): string {
 
   // Open each account on or before the first date it is used.
   const firstUse = new Map<string, string>();
-  for (const t of ledger.transactions) {
+  for (const { t } of txns) {
     for (const p of t.postings) {
       const cur = firstUse.get(p.account);
       if (!cur || t.date < cur) firstUse.set(p.account, t.date);
@@ -56,29 +105,34 @@ export function toBeancount(ledger: Ledger): string {
   }
   if (ledger.budgets.length) out.push('');
 
-  const txns = [...ledger.transactions].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  for (const t of txns) {
+  for (const { t, pending, bought } of txns) {
     const tags = t.tags.map((x) => ` #${tagify(x)}`).join('');
     out.push(`${t.date} ${t.flag} ${quote(t.payee)} ${quote(t.narration)}${tags}`);
     out.push(`  id: ${quote(t.id)}`);
     out.push(`  source: ${quote(t.source)}`);
     if (t.externalId) out.push(`  external_id: ${quote(t.externalId)}`);
+    if (t.posted) out.push(`  posted: ${t.posted}`);
+    if (bought) out.push(`  bought: ${bought}`);
+    if (pending) out.push('  pending: TRUE');
     for (const p of t.postings) {
       out.push(`  ${p.account}  ${centsToDecimal(p.amount)} ${ledger.currency}`);
     }
     out.push('');
   }
 
-  // Bank balance checks. Beancount checks a balance at the start of the given day, so use the day
-  // after the bank's "as of" date. Only checks that pass are asserted; others are noted as comments.
-  for (const c of cardBalances(ledger)) {
-    if (!c.bank) continue;
-    const amount = centsToDecimal(-c.bank.owed);
-    if (c.bank.status === 'match') {
-      out.push(`${addDays(c.bank.asOf, 1)} balance ${c.account.name}  ${amount} ${ledger.currency}`);
-    } else {
-      out.push(`; ${c.account.name}: bank reported ${amount} ${ledger.currency} on ${c.bank.asOf}, ledger differs by ${centsToDecimal(c.bank.difference)}`);
+  // Every card is checked against the balance its bank reported, so bean-check fails on a card that is off.
+  // Beancount checks a balance at the start of the given day: use the day after the bank's "as of" date.
+  for (const { account: { name: card }, bank } of checks) {
+    if (!bank) {
+      if (isCard(card)) out.push(`; ${card} isn't checked: its bank gives no balance.`);
+      continue;
     }
+    if (bank.status === 'mismatch') {
+      const since = ledger.bankBalances?.[card]?.matched?.on;
+      out.push(`; ${card} is off by ${centsToDecimal(bank.difference)}: the bank says ${centsToDecimal(bank.owed)} is owed, `
+        + `the ledger says ${centsToDecimal(bank.ledgerOwed)}. ${since ? `It last matched on ${since}.` : 'It has never matched.'}`);
+    }
+    out.push(`${addDays(bank.asOf, 1)} balance ${card}  ${centsToDecimal(-bank.owed)} ${ledger.currency}`);
   }
   return out.join('\n');
 }
@@ -142,6 +196,7 @@ export function fromBeancount(text: string): Ledger {
   });
 
   const accounts = new Map<string, Account>();
+  const notYetPosted: Posting[] = [];
 
   for (const b of blocks) {
     const meta = new Map<string, string>();
@@ -201,10 +256,14 @@ export function fromBeancount(text: string): Ledger {
       const sum = postings.reduce((s, p) => s + p.amount, 0);
       if (elided) postings.push({ account: elided, amount: -sum });
       else if (sum !== 0) throw new BeancountParseError(b.line, 'Transaction does not balance');
+      if (meta.get('pending') === 'TRUE') {
+        notYetPosted.push(...postings);
+        continue;
+      }
       const source = (meta.get('source') ?? 'import') as TxnSource;
       const t: Transaction = {
         id: meta.get('id') ?? newId(),
-        date,
+        date: meta.get('bought') ?? date,
         flag: flag === '!' ? '!' : '*',
         payee,
         narration,
@@ -214,6 +273,8 @@ export function fromBeancount(text: string): Ledger {
       };
       const ext = meta.get('external_id');
       if (ext) t.externalId = ext;
+      const posted = meta.get('posted');
+      if (posted) t.posted = posted;
       ledger.transactions.push(t);
     } else if ((m = BALANCE_RE.exec(b.head))) {
       const [, date, account, amount, cur] = m;
@@ -228,6 +289,10 @@ export function fromBeancount(text: string): Ledger {
     } else {
       throw new BeancountParseError(b.line, `Unrecognized line: ${b.head}`);
     }
+  }
+
+  for (const [card, bal] of Object.entries(ledger.bankBalances ?? {})) {
+    bal.pending = notYetPosted.reduce((s, p) => (p.account === card ? s + p.amount : s), 0) || 0;
   }
 
   // Accounts used without an open directive get one on first use.

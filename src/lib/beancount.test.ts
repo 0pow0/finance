@@ -1,10 +1,7 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fromBeancount, toBeancount } from './beancount';
 import { newLedger, setBudget, simpleTxn, upsertTransaction, type Ledger } from './ledger';
+import { beanCheck, hasBeanCheck } from './testing';
 
 function sample(): Ledger {
   let l = newLedger('2026-10-01');
@@ -23,20 +20,6 @@ function sample(): Ledger {
     category: 'Expenses:Shopping:General', source: 'applepay',
   }), tags: ['refund'] });
   return l;
-}
-
-/** Path to the real Beancount checker, if installed (set BEAN_CHECK or have it on PATH). */
-function beanCheck(): string | null {
-  const candidates = [process.env.BEAN_CHECK, 'bean-check'].filter(Boolean) as string[];
-  for (const c of candidates) {
-    try {
-      execFileSync(c, ['--help'], { stdio: 'ignore' });
-      return c;
-    } catch {
-      // try next
-    }
-  }
-  return null;
 }
 
 describe('beancount', () => {
@@ -82,12 +65,7 @@ option "operating_currency" "USD"
     expect(() => fromBeancount('2026-01-01 * "x"\n  Expenses:A  1 USD\n  Assets:B  -2 USD\n')).toThrow(/balance/);
   });
 
-  const checker = beanCheck();
-  it.skipIf(!checker)('output passes the real bean-check', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ledger-'));
-    const file = join(dir, 'test.beancount');
-    writeFileSync(file, toBeancount(sample()));
-    // Throws (failing the test) if bean-check reports any error.
-    execFileSync(checker!, [file], { stdio: 'pipe' });
+  it.skipIf(!hasBeanCheck)('output passes the real bean-check', () => {
+    expect(beanCheck(toBeancount(sample()))).toEqual([]);
   });
 });

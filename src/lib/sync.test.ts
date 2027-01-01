@@ -2,10 +2,14 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error plain JS module shared with the daily import job
 import { sealImport } from '../../importer/ecies.mjs';
+import { cardBalances } from './balances';
+import { addDays } from './dates';
 import { generateImportKey, openImport } from './ecies';
-import { simpleTxn, upsertTransaction, deleteTransaction, type Ledger } from './ledger';
+import { applyImport } from './importer';
+import { newId, simpleTxn, upsertTransaction, deleteTransaction, type Ledger } from './ledger';
+import { settleBooks } from './settle';
 import { INBOX_DIR, LEDGER_PATH, PUBLIC_KEY_PATH, syncLedger } from './sync';
-import { FakeRepo } from './testing';
+import { FakeBank, FakeRepo } from './testing';
 import { createVault, eraseVault, restoreVault, type Session } from './vault';
 
 const CARD = 'Liabilities:CreditCard:Chase';
@@ -132,6 +136,41 @@ describe('sync', () => {
     expect(bought(next.ledger)).toBe(20);
     expect(Object.values(next.ledger.bankBalances!)[0].refreshedAt).toBe(Object.values(shown!.bankBalances!)[0].refreshedAt);
     expect(await repo.listDir(INBOX_DIR)).toHaveLength(0);
+  });
+
+  it('purchases an older version added twice are gone on both phones after one sync, and stay gone', async () => {
+    const repo = new FakeRepo();
+    const { a, b } = await twoPhones();
+    const bank = new FakeBank([{ id: 'a1', card: 'freedom', name: 'Chase Freedom', org: 'Chase Bank' }], { freedom: 12300 });
+    const buy = (n: number) => bank.buy('freedom', addDays('2026-10-01', n), 10 + n, `SHOP ${n}`, addDays('2026-10-02', n));
+    for (let n = 0; n < 9; n++) buy(n);
+    const clean = settleBooks(applyImport(a.ledger, bank.file('2026-10-12', 30)).ledger);
+    bank.connections = [{ ...bank.connections[0], id: 'b1' }];
+    const doubled: Ledger = {
+      ...clean,
+      importAccounts: { ...clean.importAccounts, b1: clean.importAccounts!.a1 },
+      transactions: clean.transactions.flatMap((t) => (t.externalId?.startsWith('simplefin:')
+        ? [t, { ...t, id: newId(), externalId: t.externalId.replace(':a1:', ':b1:') }] : [t])),
+    };
+    const bought = (l: Ledger) => l.transactions.filter((t) => t.source === 'simplefin').length;
+    const right = (l: Ledger, n: number) => {
+      expect(bought(l)).toBe(n);
+      expect(cardBalances(l).map((c) => c.bank?.status)).toEqual(['match']);
+    };
+    expect(bought(doubled)).toBe(18);
+
+    let la = (await syncLedger(doubled, deps(repo, a, 'A'))).ledger;
+    right(la, 9);
+    let lb = (await syncLedger({ ...doubled, importKeys: la.importKeys }, deps(repo, b, 'B'))).ledger;
+    right(lb, 9);
+
+    buy(12);
+    const pub = JSON.parse(repo.files.get(PUBLIC_KEY_PATH)!.text);
+    repo.set(`${INBOX_DIR}/2026-10-15.json`, JSON.stringify(await sealImport(pub.publicJwk, pub.kid, bank.file('2026-10-15', 45))));
+    lb = (await syncLedger(lb, deps(repo, b, 'B'))).ledger;
+    right(lb, 10);
+    la = (await syncLedger(la, deps(repo, a, 'A'))).ledger;
+    right(la, 10);
   });
 
   it('refuses data from a different household key', async () => {

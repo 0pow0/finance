@@ -1,12 +1,10 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adjustToBank, cardBalances } from './balances';
 import { fromBeancount, toBeancount } from './beancount';
 import { applyImport, type ImportPayload } from './importer';
 import { deleteTransaction, newLedger } from './ledger';
+import { settleBooks } from './settle';
+import { beanCheck, hasBeanCheck } from './testing';
 
 const unix = (d: string) => Date.parse(`${d}T18:00:00Z`) / 1000;
 const CHASE = 'Liabilities:CreditCard:Chase';
@@ -29,7 +27,7 @@ function chase(l: Parameters<typeof cardBalances>[0]) {
 describe('card balances', () => {
   it('adds a starting balance so the first check matches, then catches a missing transaction', () => {
     // Bank says you owe 1,100.00; the 30-day history only explains 100.00 of it.
-    let { ledger } = applyImport(newLedger('2026-10-01'), payload('2026-10-06T11:00:00Z', '-1100.00', [t1, t2]));
+    let ledger = settleBooks(applyImport(newLedger('2026-10-01'), payload('2026-10-06T11:00:00Z', '-1100.00', [t1, t2])).ledger);
     const opening = ledger.transactions.find((t) => t.payee === 'Starting balance')!;
     expect(opening.date).toBe('2026-10-01');
     expect(opening.postings).toEqual([
@@ -54,6 +52,14 @@ describe('card balances', () => {
     expect(fixed.transactions.some((t) => t.payee === 'Balance adjustment')).toBe(true);
   });
 
+  it('corrects the starting balance of a card that never matched, rather than booking an adjustment', () => {
+    const { ledger } = applyImport(newLedger('2026-10-01'), payload('2026-10-06T11:00:00Z', '-1100.00', [t1, t2]));
+    const broken = deleteTransaction(ledger, ledger.transactions.find((t) => t.payee === 'Costco')!.id);
+    const fixed = adjustToBank(broken, chase(broken));
+    expect(chase(fixed).bank!.status).toBe('match');
+    expect(fixed.transactions.map((t) => t.payee).sort()).toEqual(['Shell', 'Starting balance']);
+  });
+
   it('explains a difference that equals pending charges', () => {
     let { ledger } = applyImport(newLedger('2026-10-01'), payload('2026-10-06T11:00:00Z', '-100.00', [t1, t2]));
     ledger = applyImport(ledger, payload('2026-10-07T11:00:00Z', '-112.00', [t1, t2], '-12.00')).ledger;
@@ -65,12 +71,7 @@ describe('card balances', () => {
     const text = toBeancount(ledger);
     expect(text).toContain('2026-10-07 balance Liabilities:CreditCard:Chase  -1100.00 USD');
     expect(fromBeancount(text).bankBalances![CHASE]).toMatchObject({ amount: -110000, asOf: '2026-10-06' });
-    const checker = process.env.BEAN_CHECK;
-    if (checker) {
-      const file = join(mkdtempSync(join(tmpdir(), 'bal-')), 'b.beancount');
-      writeFileSync(file, text);
-      execFileSync(checker, [file], { stdio: 'pipe' });
-    }
+    if (hasBeanCheck) expect(beanCheck(text)).toEqual([]);
   });
 });
 

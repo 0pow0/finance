@@ -1,8 +1,10 @@
 // What you owe on each card, and whether it matches what the bank reports (like Beancount's
 // `balance` check). A mismatch means a transaction is missing, duplicated, or has a wrong amount.
 
+import { addDays, todayISO } from './dates';
+import { on, waiting } from './doubles';
 import {
-  ADJUSTMENT_ACCOUNT, isCard, newId, upsertTransaction,
+  ADJUSTMENT_ACCOUNT, OPENING_ACCOUNT, deleteTransaction, isCard, newId, upsertTransaction,
   type Account, type Ledger, type Transaction,
 } from './ledger';
 import type { Cents } from './money';
@@ -26,37 +28,84 @@ export interface CardBalance {
   };
 }
 
-function balanceOn(ledger: Ledger, account: string, through?: string): Cents {
-  let sum = 0;
-  for (const t of ledger.transactions) {
-    if (through && t.date > through) continue;
-    for (const p of t.postings) if (p.account === account) sum += p.amount;
-  }
-  return sum;
+const total = (account: string, txns: Transaction[], through?: string): Cents =>
+  txns.reduce((s, t) => (through && t.date > through ? s : s + on(account, t)), 0);
+
+/** What the bank reports for a card, without the bank accounts that no longer go into it. */
+export function bankSays(ledger: Ledger, card: string): { amount: Cents; pending: Cents } | undefined {
+  const bb = ledger.bankBalances?.[card];
+  const parts = Object.entries(bb?.parts ?? {}).filter(([id]) => ledger.importAccounts?.[id]?.account === card).map(([, p]) => p);
+  if (!parts.length) return bb;
+  return { amount: parts.reduce((s, p) => s + p.amount, 0), pending: parts.reduce((s, p) => s + p.pending, 0) };
+}
+
+/** The bank's number for a card against the ledger's. Entries made by hand that are still pending don't count yet. */
+function checkCard(ledger: Ledger, card: string): CardBalance['bank'] {
+  const bb = ledger.bankBalances?.[card];
+  if (!bb) return undefined;
+  const early = new Set(waiting(ledger, card));
+  const posted = ledger.transactions.filter((t) => !early.has(t) && on(card, t) !== 0);
+  const says = bankSays(ledger, card)!;
+  const owed = -says.amount || 0;
+  const pending = -says.pending || 0;
+  const at = (asOf: string): NonNullable<CardBalance['bank']> => {
+    const ledgerOwed = -total(card, posted, asOf) || 0;
+    const difference = owed - ledgerOwed;
+    const status: CheckStatus = difference === 0 ? 'match' : pending !== 0 && difference === pending ? 'pending' : 'mismatch';
+    return { owed, asOf, ledgerOwed, difference, pending, status };
+  };
+  const check = at(bb.asOf);
+  // Some banks date a purchase after the balance that already counts it.
+  const last = posted.map((t) => t.date).sort().pop();
+  const later = check.status === 'mismatch' && last && last > bb.asOf ? at(last) : check;
+  return later.status === 'mismatch' ? check : later;
 }
 
 export function cardBalances(ledger: Ledger): CardBalance[] {
   return ledger.accounts
     .filter((a) => isCard(a.name) && !a.deleted && (!a.closed || ledger.bankBalances?.[a.name]))
     .map((account) => {
-      const owed = -balanceOn(ledger, account.name) || 0;
-      const bb = ledger.bankBalances?.[account.name];
-      if (!bb) return { account, owed };
-      const ledgerOwed = -balanceOn(ledger, account.name, bb.asOf) || 0;
-      const bankOwed = -bb.amount || 0;
-      const difference = bankOwed - ledgerOwed;
-      const pendingOwed = -bb.pending || 0;
-      const status: CheckStatus = difference === 0 ? 'match' : pendingOwed !== 0 && difference === pendingOwed ? 'pending' : 'mismatch';
-      return { account, owed, bank: { owed: bankOwed, asOf: bb.asOf, ledgerOwed, difference, pending: pendingOwed, status } };
+      const owed = -total(account.name, ledger.transactions) || 0;
+      const bank = checkCard(ledger, account.name);
+      return bank ? { account, owed, bank } : { account, owed };
     })
     // Only cards that have something to show: a balance owed or a bank-reported balance.
     .filter((c) => c.owed !== 0 || c.bank);
 }
 
-/** Book the difference so the card matches the bank (shown as "Balance adjustment"). */
+/** Set what was owed on a card before its first entry here, in ledger sign. */
+export function setOpening(ledger: Ledger, card: string, amount: Cents): Ledger {
+  const externalId = `opening:${card}`;
+  const old = ledger.transactions.find((t) => t.externalId === externalId);
+  if (!amount) return old ? deleteTransaction(ledger, old.id) : ledger;
+  const first = ledger.transactions.filter((t) => t !== old && on(card, t) !== 0).map((t) => t.date).sort()[0];
+  return upsertTransaction(ledger, {
+    id: old?.id ?? newId(),
+    date: first ? addDays(first, -1) : old?.date ?? todayISO(),
+    flag: '*',
+    payee: 'Starting balance',
+    narration: 'Balance owed before the first bank import',
+    postings: [
+      { account: card, amount },
+      { account: OPENING_ACCOUNT, amount: -amount },
+    ],
+    tags: old?.tags ?? [],
+    source: 'import',
+    externalId,
+  });
+}
+
+/**
+ * Take the bank's number when nothing explains the difference. On a card that never matched, what was owed
+ * before the first import was wrong; on one that did, the difference is booked as a "Balance adjustment".
+ */
 export function adjustToBank(ledger: Ledger, card: CardBalance): Ledger {
   if (!card.bank || card.bank.difference === 0) return ledger;
   const amount = -card.bank.difference; // ledger sign: owing more is negative
+  if (!ledger.bankBalances?.[card.account.name]?.matched) {
+    const opening = ledger.transactions.find((t) => t.externalId === `opening:${card.account.name}`);
+    return setOpening(ledger, card.account.name, amount + (opening ? on(card.account.name, opening) : 0));
+  }
   const t: Transaction = {
     id: newId(),
     date: card.bank.asOf,

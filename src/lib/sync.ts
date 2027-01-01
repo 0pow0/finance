@@ -1,15 +1,17 @@
 // One sync round with the private data repo:
 //   1. read the synced ledger and merge it with this phone's copy,
 //   2. fold in any new bank imports waiting in inbox/,
-//   3. save the merged ledger back (retrying if the other phone saved at the same moment),
-//   4. publish the import public key for the daily job,
-//   5. hand the result to the app, then clear processed imports.
+//   3. check every card against the bank, and put right what is certain,
+//   4. save the merged ledger back (retrying if the other phone saved at the same moment),
+//   5. publish the import public key for the daily job,
+//   6. hand the result to the app, then clear processed imports.
 
 import { generateImportKey, openImport, type SealedImport } from './ecies';
 import { ConflictError, type RepoClient, type RepoFile } from './github';
 import { applyImport, assertPayload } from './importer';
 import type { Ledger } from './ledger';
 import { canonical, mergeLedgers } from './merge';
+import { settleBooks } from './settle';
 
 export const LEDGER_PATH = 'ledger.enc.json';
 export const INBOX_DIR = 'inbox';
@@ -43,6 +45,9 @@ export async function syncLedger(local: Ledger, deps: SyncDeps): Promise<SyncRes
 
     if (!merged.importKeys?.length) merged = { ...merged, importKeys: [await generateImportKey()] };
 
+    // What's already here has to be right before new purchases and balances are added to it.
+    merged = settleBooks(merged);
+
     // Bank imports waiting for us.
     const inbox = await client.listDir(INBOX_DIR);
     const processed: typeof inbox = [];
@@ -66,6 +71,8 @@ export async function syncLedger(local: Ledger, deps: SyncDeps): Promise<SyncRes
         console.warn(`Skipping import ${entry.name}:`, (e as Error).message);
       }
     }
+
+    merged = settleBooks(merged);
 
     let pushed = false;
     if (!remote || canonical(merged) !== canonical(remote)) {

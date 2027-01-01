@@ -88,7 +88,10 @@ export function mergeLedgers(a: Ledger, b: Ledger): Ledger {
   for (const side of [a, b]) {
     for (const [acct, bal] of Object.entries(side.bankBalances ?? {})) {
       if (reset && ts(side.resetAt) < reset && bal.fetchedAt < reset) continue; // cleared by "Start over"
-      if (!bankBalances[acct] || bal.fetchedAt > bankBalances[acct].fetchedAt) bankBalances[acct] = bal;
+      const cur = bankBalances[acct];
+      const best = !cur || bal.fetchedAt > cur.fetchedAt || (bal.fetchedAt === cur.fetchedAt && JSON.stringify(bal) > JSON.stringify(cur)) ? bal : cur;
+      const matched = [cur?.matched, bal.matched].filter((m) => !!m).sort((x, y) => x.on.localeCompare(y.on) || x.from.localeCompare(y.from)).pop();
+      bankBalances[acct] = matched ? { ...best, matched } : best;
     }
   }
   if (Object.keys(bankBalances).length) merged.bankBalances = bankBalances;
@@ -96,7 +99,8 @@ export function mergeLedgers(a: Ledger, b: Ledger): Ledger {
   for (const side of [a, b]) {
     for (const [acct, snap] of Object.entries(side.pendingCharges ?? {})) {
       if (reset && ts(side.resetAt) < reset && snap.fetchedAt < reset) continue;
-      if (!pendingCharges[acct] || snap.fetchedAt > pendingCharges[acct].fetchedAt) pendingCharges[acct] = snap;
+      const cur = pendingCharges[acct];
+      if (!cur || snap.fetchedAt > cur.fetchedAt || (snap.fetchedAt === cur.fetchedAt && JSON.stringify(snap) > JSON.stringify(cur))) pendingCharges[acct] = snap;
     }
   }
   if (Object.keys(pendingCharges).length) merged.pendingCharges = pendingCharges;

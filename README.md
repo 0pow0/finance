@@ -56,7 +56,8 @@ If every phone **and** the printed household key are lost, the data cannot be re
 ```sh
 npm install
 npm run dev        # local dev server
-npm test           # unit tests (set BEAN_CHECK=/path/to/bean-check to also validate against Beancount)
+npm test           # unit tests; BEAN_CHECK=/path/to/bean-check (or "wsl.exe -e <path>") also checks the exported books,
+                   # SEEDS=60 simulates more households
 npm run build      # production build in dist/
 ```
 

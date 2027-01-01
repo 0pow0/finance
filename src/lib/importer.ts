@@ -3,8 +3,10 @@
 import { addDays, todayISO } from './dates';
 import {
   OPENING_ACCOUNT, isCard, isCategory, newId, nowISO, toAccountComponent,
-  type BankBalance, type ImportAccount, type Ledger, type PendingCharge, type Transaction,
+  type BankBalance, type DeletedItem, type ImportAccount, type Ledger, type PendingCharge, type Transaction,
 } from './ledger';
+import { boughtOn, differ, guessOwners, inCommon, mergeCards, sameBankCard, shortBank, untangle } from './cards';
+import { bankIds, feedOf, itemNames, matchListed, on, waiting, type Listed } from './doubles';
 import { parseCents } from './money';
 import { FALLBACK, classify, learnHistory, payeeKey, type History } from './classify';
 
@@ -120,12 +122,6 @@ export function looksLikeBankAccount(acct: { name: string; org: string }): boole
   return NOT_A_CARD_RE.test(acct.name);
 }
 
-/** "Chase Bank" -> "Chase", "American Express" -> "Amex". */
-function shortBank(org: string): string {
-  if (/american express|amex/i.test(org)) return 'Amex';
-  return org.replace(/\b(bank|n\.?a\.?|card services|financial|credit card)\b/gi, '').replace(/\s+/g, ' ').trim();
-}
-
 /** A clear card name from the bank account, e.g. "Chase Sapphire Preferred", "Amex Gold Card". */
 export function cardLabel(acct: { name: string; org: string }): string {
   const bank = shortBank(acct.org);
@@ -137,32 +133,17 @@ export function cardLabel(acct: { name: string; org: string }): string {
 
 const DEFAULT_CARD_LABELS = new Set(['Chase', 'American Express']);
 
-const sameText = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase();
-
-/** "Chase Bank", "Chase Bank Rui", "JPMorgan Chase" all count as Chase. */
-function bankBrand(org: string): string {
-  const o = org.toLowerCase();
-  for (const b of ['chase', 'american express', 'amex', 'citi', 'capital one', 'discover', 'wells fargo', 'bank of america', 'us bank', 'barclays', 'apple card']) {
-    if (o.includes(b)) return b === 'amex' ? 'american express' : b;
-  }
-  return shortBank(org).toLowerCase().split(' ')[0] ?? o;
-}
-const sameBank = (x: string, y: string) => bankBrand(x) === bankBrand(y);
-
-/** How many (date, amount) pairs from a bank account's existing imports appear in `incoming`. */
-function overlap(ledger: Ledger, importId: string, incoming: Array<{ date: string; cents: number }>): number {
-  const have = new Map<string, number>();
-  for (const t of ledger.transactions) {
-    if (!t.externalId?.startsWith(`simplefin:${importId}:`)) continue;
-    const card = t.postings.find((p) => isCard(p.account));
-    if (card) have.set(`${t.date}|${card.amount}`, (have.get(`${t.date}|${card.amount}`) ?? 0) + 1);
-  }
-  let n = 0;
-  for (const t of incoming) {
-    const k = `${t.date}|${t.cents}`; // bank sign equals the card posting's sign
-    if ((have.get(k) ?? 0) > 0) { have.set(k, have.get(k)! - 1); n++; }
-  }
-  return n;
+/** What the bank lists for an account now, without what is pending. */
+function listedFor(payload: ImportPayload, id: string): Listed[] {
+  return payload.transactions.flatMap((t) => {
+    const amount = t.account === id && !t.pending ? parseCents(t.amount) : null;
+    if (!amount) return [];
+    const raw = (t.payee || t.description || '').trim();
+    return [{
+      externalId: `simplefin:${t.account}:${t.id}`, amount, names: itemNames(cleanPayee(raw), raw),
+      date: localDate(t.transactedAt || t.posted), posted: localDate(t.posted || t.transactedAt || 0),
+    }];
+  });
 }
 
 /** Pick which ledger card a newly seen bank account should import into. */
@@ -191,6 +172,7 @@ function localDate(unix: number): string {
 /** Add new bank transactions to the ledger (flagged for review). Returns how many were added. */
 export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: Ledger; added: number } {
   const now = nowISO();
+  ledger = untangle(ledger, (feed) => listedFor(payload, feed));
   let accounts = [...ledger.accounts];
   const importAccounts: Record<string, ImportAccount> = { ...ledger.importAccounts };
 
@@ -198,21 +180,23 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
   // Accounts we knew before but that are missing from this import: likely re-linked under a new id.
   const inPayload = new Set(payload.accounts.map((a) => a.id));
   const gone = new Map(Object.entries(importAccounts).filter(([id]) => !inPayload.has(id)));
-  const relinkedFrom = new Map<string, string>(); // new id -> old id
+  // A card that still arrives under a known id wasn't re-linked. A new account like it is a second connection
+  // of it, or someone else's card; `findDuplicates` tells which.
+  const arriving = new Set(payload.accounts.map((a) => importAccounts[a.id]?.account).filter((a): a is string => !!a));
   for (const a of payload.accounts) {
     if (importAccounts[a.id]) continue;
-    // Same card name at the same bank (the connection's display name may change, e.g. "Chase Bank Rui").
-    // With several candidates, prefer the one whose past transactions overlap this account's.
-    const candidates = [...gone].filter(([, o]) => sameText(o.name, a.name) && sameBank(o.org, a.org));
-    const incoming = payload.transactions.filter((t) => t.account === a.id && !t.pending)
-      .map((t) => ({ date: localDate(t.transactedAt || t.posted), cents: parseCents(t.amount) ?? 0 }));
-    const old = candidates.length <= 1 ? candidates[0] : candidates
-      .map((c) => ({ c, score: overlap(ledger, c[0], incoming) }))
-      .sort((x, y) => y.score - x.score)[0]?.c;
+    // Same card name or last digits at the same bank (the connection's display name may change, e.g. "Chase Bank Rui").
+    // With several candidates, prefer the one whose purchases this account lists too.
+    const incoming = listedFor(payload, a.id);
+    const bought = (o: ImportAccount) => boughtOn(ledger, o.account ?? o.copyOf);
+    const [old] = [...gone].filter(([, o]) => sameBankCard(o, a) && !(o.account && arriving.has(o.account)) && !differ(bought(o), incoming))
+      .map(([id, o]) => ({ id, ...o, shared: inCommon(bought(o), incoming).shared }))
+      .sort((x, y) => y.shared - x.shared);
     if (old) {
-      gone.delete(old[0]);
-      relinkedFrom.set(a.id, old[0]);
-      importAccounts[a.id] = { name: a.name, org: a.org, account: old[1].account, updatedAt: now };
+      gone.delete(old.id);
+      const { account, copyOf } = old;
+      if (account) arriving.add(account);
+      importAccounts[a.id] = { name: a.name, org: a.org, account, ...(copyOf ? { copyOf } : {}), updatedAt: now };
       continue;
     }
     if ((a.currency && a.currency !== 'USD') || looksLikeBankAccount(a)) {
@@ -225,54 +209,78 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
     importAccounts[a.id] = { name: a.name, org: a.org, account: pick.account, updatedAt: now };
   }
 
-  const seen = new Set<string>();
-  for (const t of ledger.transactions) if (t.externalId) seen.add(t.externalId);
-  for (const tomb of Object.values(ledger.tombstones ?? {})) if (tomb.externalId) seen.add(tomb.externalId);
-
-  // For re-linked accounts the bank ids change too, so also match on card, date, amount and description.
-  const fingerprint = (card: string, date: string, cents: number, desc: string) => `${card}|${date}|${cents}|${desc.trim().toLowerCase()}`;
-  const existing = new Map<string, number>();
-  if (relinkedFrom.size) {
-    for (const t of ledger.transactions) {
-      if (t.source !== 'simplefin') continue;
-      const card = t.postings.find((p) => isCard(p.account));
-      if (!card) continue;
-      const key = fingerprint(card.account, t.date, card.amount, t.narration || t.payee);
-      existing.set(key, (existing.get(key) ?? 0) + 1);
+  // Two bank accounts on one card that list the same purchases are two connections of it.
+  payload.accounts.forEach((a, i) => {
+    const it = importAccounts[a.id];
+    const first = payload.accounts.slice(0, i).find((b) => it.account && importAccounts[b.id].account === it.account);
+    if (!first) return;
+    const { shared, most } = inCommon(listedFor(payload, first.id), listedFor(payload, a.id));
+    const sameBalance = !!parseCents(a.balance ?? '0') && a.balance === first.balance;
+    if (shared >= most * 0.9 && (shared >= 3 || (sameBalance && shared === most))) {
+      importAccounts[a.id] = { ...it, account: null, copyOf: it.account!, updatedAt: now };
     }
+  });
+
+  // A second connection of a card is read only while the first one doesn't arrive, so nothing counts twice.
+  const fed = new Set(payload.accounts.filter((a) => !importAccounts[a.id].copyOf).map((a) => importAccounts[a.id].account));
+  for (const a of payload.accounts) {
+    const copy = importAccounts[a.id];
+    if (!copy.copyOf) continue;
+    const free = !fed.has(copy.copyOf) && accounts.some((x) => x.name === copy.copyOf && !x.deleted);
+    const account = free ? copy.copyOf : null;
+    if (account) fed.add(account);
+    if (copy.account !== account) importAccounts[a.id] = { ...copy, account, updatedAt: now };
   }
 
+  // Purchases that are on a card already under another id: the card was connected again, or the bank renumbered them.
+  for (const a of payload.accounts) {
+    const target = importAccounts[a.id]?.account;
+    if (!target) continue;
+    ledger = matchListed(ledger, target, a.id, listedFor(payload, a.id), (feed) => inPayload.has(feed) && importAccounts[feed]?.account === target);
+  }
+  const ids = bankIds(ledger);
+  const listedNow = new Set(payload.transactions.filter((t) => !t.pending).map((t) => `simplefin:${t.account}:${t.id}`));
+
+  const seen = new Set<string>();
+  for (const t of ledger.transactions) if (t.externalId) seen.add(t.externalId);
+  const dropped = new Set(Object.values(ledger.tombstones ?? {}).map((x) => x.externalId).filter((x): x is string => !!x));
+  for (const id of dropped) seen.add(id);
+
   const history = learnHistory(ledger);
-  ledger = { ...ledger, transactions: matchedToBank(ledger, payload, now, history) };
+  const mine = payload.transactions.filter((t) => importAccounts[t.account]?.account);
+  ledger = { ...ledger, transactions: matchedToBank(ledger, { ...payload, transactions: mine }, now, history) };
   const working: Ledger = { ...ledger, accounts };
   const added: Transaction[] = [];
-  for (const t of payload.transactions) {
+  const deleted: Array<DeletedItem & { card: string }> = [];
+  for (const t of mine) {
     if (t.pending) continue;
-    const target = importAccounts[t.account]?.account;
-    if (!target) continue;
+    const target = importAccounts[t.account].account!;
     const externalId = `simplefin:${t.account}:${t.id}`;
-    if (seen.has(externalId)) continue;
     const bankAmount = parseCents(t.amount);
     if (bankAmount === null || bankAmount === 0) continue;
-    seen.add(externalId);
 
     const raw = (t.payee || t.description || '').trim();
     const payee = cleanPayee(raw) || 'Unknown';
     const spend = -bankAmount; // card purchases come as negative amounts
     const date = localDate(t.transactedAt || t.posted);
-    if (relinkedFrom.has(t.account)) {
-      const key = fingerprint(target, date, -spend, raw !== payee ? raw : payee);
-      const n = existing.get(key) ?? 0;
-      if (n > 0) {
-        existing.set(key, n - 1);
-        continue;
-      }
-    }
+    const posted = localDate(t.posted || t.transactedAt || 0);
     const isPayment = isPaymentText(spend, t);
-    const other = isPayment ? 'Assets:Bank:Checking' : guessCategory(working, payee, raw, history);
+    const category = () => (isPayment ? 'Assets:Bank:Checking' : guessCategory(working, payee, raw, history));
+    if (seen.has(externalId)) {
+      const kept = ids.get(externalId)?.externalId;
+      if (!kept && dropped.has(externalId)) {
+        deleted.push({ card: target, externalId, date, payee: isPayment ? 'Card payment' : payee, amount: bankAmount, category: category() });
+      }
+      // Two ids that one account lists side by side are two purchases, whatever was noted before.
+      if (!kept || kept === externalId || !listedNow.has(kept) || feedOf(kept) !== t.account) continue;
+    }
+    seen.add(externalId);
+
+    const other = category();
     added.push({
       id: newId(),
       date,
+      posted,
       flag: '!',
       payee: isPayment ? 'Card payment' : payee,
       narration: raw !== payee ? raw : '',
@@ -289,11 +297,13 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
 
   // Pending charges: replace each card's snapshot with what the bank shows now.
   const pendingCharges: NonNullable<Ledger['pendingCharges']> = { ...ledger.pendingCharges };
+  const begun = new Set<string>();
   for (const a of payload.accounts) {
     const target = importAccounts[a.id]?.account;
     if (!target) continue;
     if (pendingCharges[target] && pendingCharges[target].fetchedAt > payload.fetchedAt) continue;
-    const items: PendingCharge[] = [];
+    const items: PendingCharge[] = begun.has(target) ? [...pendingCharges[target].items] : []; // two bank accounts on one card
+    begun.add(target);
     for (const t of payload.transactions) {
       if (!t.pending || t.account !== a.id) continue;
       const cents = parseCents(t.amount);
@@ -316,29 +326,55 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
   // Bank balances, and a starting balance per card so the ledger can match the bank.
   const bankBalances: Record<string, BankBalance> = { ...ledger.bankBalances };
   const allTxns = [...ledger.transactions, ...added];
-  const taken = new Set([
-    ...allTxns.map((t) => t.externalId).filter(Boolean),
-    ...Object.values(ledger.tombstones ?? {}).map((x) => x.externalId).filter(Boolean),
-  ]);
+  const taken = new Set(allTxns.map((t) => t.externalId));
+  const reported = new Map<string, BankBalance & { parts: NonNullable<BankBalance['parts']> }>();
   for (const a of payload.accounts) {
     const target = importAccounts[a.id]?.account;
     const amount = a.balance !== undefined ? parseCents(a.balance) : null;
     if (!target || !isCard(target) || amount === null) continue;
     const asOf = localDate(a.balanceDate || Date.parse(payload.fetchedAt) / 1000);
+    const pending = parseCents(a.pending ?? '0') ?? 0;
+    const other = reported.get(target); // two bank accounts on one card: their balances add up
+    reported.set(target, {
+      amount: amount + (other?.amount ?? 0), asOf: other && other.asOf > asOf ? other.asOf : asOf,
+      pending: pending + (other?.pending ?? 0), fetchedAt: payload.fetchedAt,
+      ...(a.balanceDate ? { refreshedAt: new Date(a.balanceDate * 1000).toISOString() } : {}),
+      parts: { ...other?.parts, [a.id]: { amount, pending } },
+    });
+  }
+  const confirmed = new Set(added.map((t) => t.id));
+  for (const [id, t] of ids) if (listedNow.has(id)) confirmed.add(t.id);
+  const listedFrom = (feed: string) => mine.filter((t) => t.account === feed && !t.pending)
+    .map((t) => localDate(t.posted || t.transactedAt || 0)).sort()[0] ?? '9999';
+  for (const [target, { parts, ...balance }] of reported) {
+    const { amount, asOf } = balance;
     const prev = bankBalances[target];
     if (!prev || payload.fetchedAt >= prev.fetchedAt) {
+      // What the bank no longer lists, and what it lists that was deleted here, in case the card doesn't match.
+      const start = Object.keys(parts).map(listedFrom).sort().pop()!;
+      const unlisted = allTxns.filter((t) => feedOf(t.externalId) && on(target, t) !== 0 && !confirmed.has(t.id) &&
+        ((t.posted ?? t.date) > start || prev?.unlisted?.includes(t.id))).map((t) => t.id);
+      const missing = [
+        ...(prev?.deleted ?? []).filter((d) => d.date <= start && !listedNow.has(d.externalId)),
+        ...deleted.filter((d) => d.card === target).map(({ card: _, ...d }) => d),
+      ];
       bankBalances[target] = {
-        amount, asOf, pending: parseCents(a.pending ?? '0') ?? 0, fetchedAt: payload.fetchedAt,
-        ...(a.balanceDate ? { refreshedAt: new Date(a.balanceDate * 1000).toISOString() } : {}),
+        ...balance,
+        ...(Object.keys(parts).length > 1 ? { parts } : {}),
+        ...(prev?.matched ? { matched: prev.matched } : {}),
+        ...(unlisted.length ? { unlisted } : {}),
+        ...(missing.length ? { deleted: missing } : {}),
       };
     }
-    // The starting balance is set once: the first time the bank reports this card's balance.
+    // The starting balance is set once: the first time the bank reports this card's balance. Older versions of the
+    // app could lose it by putting two cards together.
     const openingId = `opening:${target}`;
-    if (prev || taken.has(openingId)) continue;
+    const lost = dropped.has(openingId) && !prev?.matched;
+    if ((prev && !lost) || taken.has(openingId)) continue;
     taken.add(openingId);
-    const onCard = allTxns.filter((t) => t.postings.some((p) => p.account === target));
-    const sum = onCard.filter((t) => t.date <= asOf)
-      .reduce((s, t) => s + t.postings.filter((p) => p.account === target).reduce((x, p) => x + p.amount, 0), 0);
+    const early = new Set(waiting({ ...ledger, transactions: allTxns, pendingCharges, bankBalances }, target));
+    const onCard = allTxns.filter((t) => on(target, t) !== 0);
+    const sum = onCard.filter((t) => t.date <= asOf && !early.has(t)).reduce((s, t) => s + on(target, t), 0);
     const diff = amount - sum;
     if (diff === 0) continue;
     const first = onCard.map((t) => t.date).sort()[0] ?? asOf;
@@ -391,14 +427,14 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
   const repaired = repairRelinks(result);
   const removed = result.transactions.length - repaired.ledger.transactions.length;
   return {
-    ledger: repaired.ledger,
+    ledger: guessOwners(repaired.ledger),
     added: Math.max(0, added.filter((t) => !t.externalId?.startsWith('opening:')).length - removed),
   };
 }
 
 /**
  * Undo duplicates left by a bank reconnect that wasn't recognized: a bank account re-added under a
- * new id (same card name, same bank) got its own new card. Move it back onto the original card,
+ * new id (same card name or last digits, same bank) got its own new card. Move it back onto the original card,
  * drop transactions already imported there, the extra starting balance and the extra card.
  * Owners, categories and reviews on the original card are kept.
  */
@@ -407,66 +443,27 @@ export function repairRelinks(ledger: Ledger): { ledger: Ledger; repaired: numbe
   if (!current.size) return { ledger, repaired: 0 };
   let l = ledger;
   let repaired = 0;
-  const now = nowISO();
-  for (const [nid, n] of Object.entries(l.importAccounts ?? {})) {
-    if (!current.has(nid) || !n.account) continue;
+  for (const nid of current) {
+    const n = l.importAccounts?.[nid];
+    if (!n?.account) continue;
     const cardNew = n.account;
     // Only repair cards that this bank account alone feeds.
     if (Object.entries(l.importAccounts ?? {}).some(([id, x]) => id !== nid && current.has(id) && x.account === cardNew)) continue;
-    const incoming = l.transactions
-      .filter((t) => t.externalId?.startsWith(`simplefin:${nid}:`))
-      .map((t) => ({ date: t.date, cents: t.postings.find((p) => p.account === cardNew)?.amount ?? 0 }));
-    const candidates = Object.entries(l.importAccounts ?? {}).filter(([oid, o]) =>
+    // A card that already took over an older connection is settled. Two people can have the same kind of card,
+    // and both may have been reconnected.
+    if (Object.values(l.importAccounts ?? {}).some((o) => o !== n && o.account === cardNew && sameBankCard(o, n))) continue;
+    const ownerOf = (card: string) => l.accounts.find((a) => a.name === card)?.owner;
+    const live = (card: string) => Object.entries(l.importAccounts ?? {}).some(([id, x]) => current.has(id) && x.account === card);
+    const mine = boughtOn(l, cardNew);
+    const candidates = new Set(Object.entries(l.importAccounts ?? {}).filter(([oid, o]) =>
       oid !== nid && !current.has(oid) && o.account && o.account !== cardNew &&
-      sameText(o.name, n.name) && sameBank(o.org, n.org) &&
-      l.accounts.some((a) => a.name === o.account && !a.deleted));
-    if (!candidates.length) continue;
-    const scored = candidates.map(([oid, o]) => ({ oid, card: o.account!, score: overlap(l, oid, incoming) }))
-      .sort((a, b) => b.score - a.score);
-    const best = scored[0];
-    if (candidates.length > 1 && (best.score === 0 || scored[1].score === best.score)) continue; // ambiguous
-    const cardOld = best.card;
-
-    // (date, amount) of what the original account already imported onto the original card.
-    const have = new Map<string, number>();
-    for (const t of l.transactions) {
-      if (!t.externalId?.startsWith(`simplefin:${best.oid}:`)) continue;
-      const amt = t.postings.find((p) => p.account === cardOld)?.amount;
-      if (amt !== undefined) have.set(`${t.date}|${amt}`, (have.get(`${t.date}|${amt}`) ?? 0) + 1);
-    }
-    const tombstones = { ...l.tombstones };
-    const transactions: Transaction[] = [];
-    for (const t of l.transactions) {
-      if (!t.postings.some((p) => p.account === cardNew)) { transactions.push(t); continue; }
-      if (t.externalId === `opening:${cardNew}`) {
-        tombstones[t.id] = { at: now, externalId: t.externalId };
-        continue;
-      }
-      const amt = t.postings.find((p) => p.account === cardNew)!.amount;
-      const k = `${t.date}|${amt}`;
-      if (t.externalId?.startsWith(`simplefin:${nid}:`) && (have.get(k) ?? 0) > 0) {
-        have.set(k, have.get(k)! - 1);
-        tombstones[t.id] = { at: now, externalId: t.externalId };
-        continue;
-      }
-      transactions.push({ ...t, postings: t.postings.map((p) => (p.account === cardNew ? { ...p, account: cardOld } : p)), updatedAt: now });
-    }
-    const moveNewer = <T extends { fetchedAt: string }>(m: Record<string, T> | undefined) => {
-      if (!m?.[cardNew]) return m;
-      const out = { ...m };
-      if (!out[cardOld] || out[cardNew].fetchedAt >= out[cardOld].fetchedAt) out[cardOld] = out[cardNew];
-      delete out[cardNew];
-      return out;
-    };
-    l = {
-      ...l,
-      transactions,
-      tombstones,
-      importAccounts: { ...l.importAccounts, [nid]: { ...n, account: cardOld, updatedAt: now } },
-      accounts: l.accounts.map((a) => (a.name === cardNew ? { ...a, deleted: true, closed: true, updatedAt: now } : a)),
-      ...(l.bankBalances ? { bankBalances: moveNewer(l.bankBalances) } : {}),
-      ...(l.pendingCharges ? { pendingCharges: moveNewer(l.pendingCharges) } : {}),
-    };
+      sameBankCard(o, n) && !live(o.account) && !differ(boughtOn(l, o.account), mine) &&
+      (!ownerOf(cardNew) || !ownerOf(o.account) || ownerOf(cardNew) === ownerOf(o.account)) &&
+      l.accounts.some((a) => a.name === o.account && !a.deleted)).map(([, o]) => o.account!));
+    const [best, next] = [...candidates].map((card) => ({ card, shared: inCommon(boughtOn(l, card), mine).shared }))
+      .sort((x, y) => y.shared - x.shared);
+    if (!best || best.shared === next?.shared) continue; // none, or can't tell which
+    l = mergeCards(l, cardNew, best.card);
     repaired++;
   }
   return { ledger: l, repaired };
@@ -503,8 +500,10 @@ export function importedCount(ledger: Ledger, importAccountId: string): { total:
  */
 function matchedToBank(ledger: Ledger, payload: ImportPayload, now: string, history: History): Transaction[] {
   const bank = new Map(payload.transactions.filter((t) => !t.pending).map((t) => [`simplefin:${t.account}:${t.id}`, t]));
+  const byTxn = new Map<string, ImportPayload['transactions'][number]>();
+  for (const [id, t] of bankIds(ledger)) if (bank.has(id) && (!byTxn.has(t.id) || id === t.externalId)) byTxn.set(t.id, bank.get(id)!);
   return ledger.transactions.map((t) => {
-    const b = t.externalId ? bank.get(t.externalId) : undefined;
+    const b = byTxn.get(t.id);
     const cents = b ? parseCents(b.amount) : null;
     if (!b || !cents || t.postings.length !== 2) return t;
     const card = t.postings.find((p) => isCard(p.account));
@@ -516,8 +515,9 @@ function matchedToBank(ledger: Ledger, payload: ImportPayload, now: string, hist
     const raw = (b.payee || b.description || '').trim();
     const account = isPayment === !isCategory(other.account) ? other.account
       : isPayment ? 'Assets:Bank:Checking' : guessCategory(ledger, cleanPayee(raw) || 'Unknown', raw, history);
-    if (t.date === date && other.amount === spend && card.amount === -spend && account === other.account) return t;
-    return { ...t, date, postings: [{ account, amount: spend }, { account: card.account, amount: -spend }], updatedAt: now };
+    const posted = localDate(b.posted || b.transactedAt || 0);
+    if (t.date === date && t.posted === posted && other.amount === spend && card.amount === -spend && account === other.account) return t;
+    return { ...t, date, posted, postings: [{ account, amount: spend }, { account: card.account, amount: -spend }], updatedAt: now };
   });
 }
 
@@ -554,7 +554,7 @@ function recategorized(ledger: Ledger, now: string, history: History): Transacti
   });
 }
 
-/** Recategorize now (e.g. right after an update), without waiting for the next import. */
+/** Recategorize now, without waiting for the next import. */
 export function recategorize(ledger: Ledger): Ledger {
   const now = nowISO();
   const transactions = recategorized(ledger, now, learnHistory(ledger));

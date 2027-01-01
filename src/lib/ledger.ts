@@ -11,6 +11,8 @@ export interface Account {
   closed?: boolean;
   /** For cards: whose card it is (a name from `people`, or SHARED). */
   owner?: string;
+  /** Cards you said are not the same one as this, though they look alike. */
+  notSame?: string[];
   /** Removed by the user. Kept as a marker so the removal syncs to the other phone. */
   deleted?: boolean;
   /** When this record last changed (ISO time). Used to merge edits from both phones. */
@@ -27,6 +29,8 @@ export type TxnSource = 'manual' | 'applepay' | 'simplefin' | 'import';
 export interface Transaction {
   id: string;
   date: string;
+  /** The day the bank posted it. Older versions of the app didn't note it. */
+  posted?: string;
   /** '*' = confirmed, '!' = needs review. */
   flag: '*' | '!';
   payee: string;
@@ -89,6 +93,23 @@ export interface BankBalance {
   fetchedAt: string;
   /** When SimpleFIN last got data from the bank (ISO). */
   refreshedAt?: string;
+  /** What each bank account reports, when more than one goes into the card. */
+  parts?: Record<string, { amount: Cents; pending: Cents }>;
+  /** The last day the ledger matched the bank, and the card's first entry at that time. */
+  matched?: { on: string; from: string };
+  /** Transactions from the bank (their ids here) that it doesn't list any more. */
+  unlisted?: string[];
+  /** Transactions the bank lists that were deleted here. */
+  deleted?: DeletedItem[];
+}
+
+export interface DeletedItem {
+  externalId: string;
+  date: string;
+  payee: string;
+  /** Same sign as the balance: negative for a purchase. */
+  amount: Cents;
+  category: string;
 }
 
 export interface PendingCharge {
@@ -110,6 +131,8 @@ export const ADJUSTMENT_ACCOUNT = 'Equity:Adjustments';
 export interface Tombstone {
   at: string;
   externalId?: string;
+  /** Set when this was a second copy: the id of the transaction that was kept. */
+  of?: string;
 }
 
 export interface ImportKey {
@@ -123,6 +146,8 @@ export interface ImportAccount {
   name: string;
   org: string;
   account: string | null;
+  /** A second connection of this card. It is skipped while the other one still arrives. */
+  copyOf?: string;
   updatedAt?: string;
 }
 

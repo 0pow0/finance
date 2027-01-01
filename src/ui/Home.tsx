@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { adjustToBank, cardBalances, type CardBalance } from '../lib/balances';
+import { bankView, handEntered, isPendingTxn, pendingSpent } from '../lib/bankview';
 import { allPending } from '../lib/importer';
 import { budgetReport, categorySpending, entryFor, spendingByPerson, type BudgetRow } from '../lib/budget';
 import { addMonths, monthLabel, monthOf, todayISO } from '../lib/dates';
@@ -26,8 +27,11 @@ export function Home({ ledger, month, setMonth, onChange, reviewCount, onReview,
   const [viewing, setViewing] = useState<string | null>(null);
   const [viewingCard, setViewingCard] = useState<string | null>(null);
   const balances = useMemo(() => cardBalances(ledger), [ledger]);
-  const report = useMemo(() => budgetReport(ledger, month), [ledger, month]);
-  const byPerson = useMemo(() => spendingByPerson(ledger, month), [ledger, month]);
+  const view = useMemo(() => bankView(ledger), [ledger]);
+  const report = useMemo(() => budgetReport(view, month), [view, month]);
+  const byPerson = useMemo(() => spendingByPerson(view, month), [view, month]);
+  const pending = pendingSpent(view, month);
+  const byHand = handEntered(ledger, month);
   const people = ledger.people ?? [];
   const hasShared = ledger.accounts.some((a) => isCard(a.name) && a.owner === SHARED);
   const views = [...people, ...(hasShared ? [SHARED] : [])];
@@ -62,14 +66,15 @@ export function Home({ ledger, month, setMonth, onChange, reviewCount, onReview,
         </button>
       )}
 
-      {current ? <PersonView ledger={ledger} month={month} person={current} total={byPerson.get(current) ?? 0}
+      {current ? <PersonView ledger={view} month={month} person={current} total={byPerson.get(current) ?? 0}
         familyTotal={report.totalSpent} onPick={setViewing} /> : (<>
       <div className="card stack">
         <div className="spread">
           <div>
             <p className="muted small">Spent</p>
             <p className="big-number">{formatUSD(report.totalSpent)}</p>
-            {pendingTotal(ledger) !== 0 && <p className="tiny muted">+ {formatUSD(pendingTotal(ledger))} pending</p>}
+            {pending !== 0 && <p className="tiny muted">Includes {formatUSD(pending)} pending</p>}
+            {byHand !== 0 && <p className="tiny muted">Not counted: {formatUSD(byHand)} added by hand</p>}
           </div>
           {report.rows.length > 0 && (
             <div className="right">
@@ -123,7 +128,7 @@ export function Home({ ledger, month, setMonth, onChange, reviewCount, onReview,
       )}
 
       {viewing && (
-        <CategorySheet ledger={ledger} account={viewing} month={month} person={current}
+        <CategorySheet ledger={view} account={viewing} month={month} person={current}
           onClose={() => setViewing(null)}
           onOpenTxn={(t) => { setViewing(null); onOpenTxn(t); }}
           onEditBudget={() => { setEditing({ account: viewing }); setViewing(null); }} />
@@ -291,7 +296,7 @@ function PersonView({ ledger, month, person, total, familyTotal, onPick }: {
           <div>
             <p className="muted small">{person === SHARED ? 'Shared cards spent' : `${person} spent`}</p>
             <p className="big-number">{formatUSD(total)}</p>
-            {pendingTotal(ledger, undefined, person) !== 0 && <p className="tiny muted">+ {formatUSD(pendingTotal(ledger, undefined, person))} pending</p>}
+            {pendingSpent(ledger, month, person) !== 0 && <p className="tiny muted">Includes {formatUSD(pendingSpent(ledger, month, person))} pending</p>}
           </div>
           {familyTotal > 0 && (
             <div className="right">
@@ -359,14 +364,14 @@ function CategorySheet({ ledger, account, month, person, onClose, onOpenTxn, onE
               const { from } = txnSides(t);
               const card = from ? ledger.accounts.find((a) => a.name === from.account) : undefined;
               return (
-                <button className="row" key={t.id} onClick={() => onOpenTxn(t)}>
+                <button className="row" key={t.id} disabled={isPendingTxn(t)} onClick={() => onOpenTxn(t)}>
                   <div className="grow">
                     <div className="title">
                       {t.flag === '!' && <span className="new-dot on inline" aria-label="Needs review" />}{t.payee || t.narration || '(no payee)'}
                     </div>
                     <div className="tiny muted title">
                       {new Date(`${t.date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                      {card ? ` · ${card.label}` : ''}{card?.owner && !person ? ` · ${card.owner}` : ''}
+                      {isPendingTxn(t) ? ' · Pending' : ''}{card ? ` · ${card.label}` : ''}{card?.owner && !person ? ` · ${card.owner}` : ''}
                     </div>
                   </div>
                   <span className={`amt ${amount < 0 ? 'good' : ''}`}>{amount < 0 ? `+${formatUSD(-amount)}` : formatUSD(amount)}</span>
@@ -381,13 +386,6 @@ function CategorySheet({ ledger, account, month, person, onClose, onOpenTxn, onE
       </div>
     </Sheet>
   );
-}
-
-function pendingTotal(ledger: Ledger, card?: string, person?: string): number {
-  const owners = ownerMap(ledger);
-  return allPending(ledger)
-    .filter((p) => (!card || p.card === card) && (!person || owners.get(p.card) === person))
-    .reduce((s, p) => s + p.amount, 0);
 }
 
 function daysBetween(a: string, b: string): number {

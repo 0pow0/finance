@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { fromBank } from '../lib/bankview';
 import { isValidDate, todayISO } from '../lib/dates';
 import {
   accountLabel, isCategory, newId, sortedTransactions, txnSides,
@@ -32,6 +33,9 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
   // Purchases, refunds and card payments are editable here; starting balances and adjustments aren't.
   const simple = !txn || (txn.postings.length === 2 && !!sides?.to && /^(Expenses|Assets):/.test(sides.to.account));
   const initialAmount = sides?.to?.amount ?? 0;
+  // The bank decides the amount, date, card and payment-or-purchase; the store, category and note are yours.
+  const bank = !!txn && fromBank(txn);
+  const bankPayment = bank && !isCategory(sides?.to?.account ?? '');
 
   const [amount, setAmount] = useState(txn ? centsToDecimal(Math.abs(initialAmount)) : '');
   const [refund, setRefund] = useState(initialAmount < 0);
@@ -124,16 +128,17 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
   return (
     <Sheet title={txn ? 'Edit' : 'New spending'} onClose={onClose}>
       <div className="stack">
+        {bank && <p className="muted small">Amount, date and card come from the bank.</p>}
         {txn?.flag === '!' && <div className="notice">Imported — check the details and tap Save to mark it reviewed.</div>}
         <div className="amount-wrap">
           <span className="amount-currency">$</span>
           <input className="amount-input" inputMode="decimal" placeholder="0.00" autoFocus={!txn}
             style={{ width: `${Math.max(4, amount.length) + 0.6}ch` }}
-          value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Amount" />
+          value={amount} disabled={bank} onChange={(e) => setAmount(e.target.value)} aria-label="Amount" />
         </div>
         <div className="seg">
-          <button className={!refund ? 'on' : ''} onClick={() => setRefund(false)}>Purchase</button>
-          <button className={refund ? 'on' : ''} onClick={() => setRefund(true)}>Refund</button>
+          <button className={!refund ? 'on' : ''} disabled={bank} onClick={() => setRefund(false)}>Purchase</button>
+          <button className={refund ? 'on' : ''} disabled={bank} onClick={() => setRefund(true)}>Refund</button>
         </div>
 
         <label className="field">
@@ -144,7 +149,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
 
         <div className="field">
           <span>Category</span>
-          {recentCats.length > 0 && (
+          {recentCats.length > 0 && !bankPayment && (
             <div className="chips">
               {recentCats.map((c) => (
                 <button key={c} className={`chip ${category === c ? 'on' : ''}`}
@@ -156,14 +161,16 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
           )}
           <select className="input" value={category} onChange={(e) => { setCategory(e.target.value); setTouchedCategory(true); }}>
             <option value="">Choose a category…</option>
-            {[...groups].map(([g, list]) => (
+            {!bankPayment && [...groups].map(([g, list]) => (
               <optgroup key={g} label={g}>
                 {list.map((c) => <option key={c.name} value={c.name}>{c.label}</option>)}
               </optgroup>
             ))}
-            <optgroup label="Transfers">
-              {transferAccounts(ledger).map((c) => <option key={c.name} value={c.name}>Card payment from {c.label}</option>)}
-            </optgroup>
+            {(!bank || bankPayment) && (
+              <optgroup label="Transfers">
+                {transferAccounts(ledger).map((c) => <option key={c.name} value={c.name}>Card payment from {c.label}</option>)}
+              </optgroup>
+            )}
           </select>
         </div>
 
@@ -171,7 +178,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
           <span>Card</span>
           <div className="chips">
             {cardList.map((c) => (
-              <button key={c.name} className={`chip ${card === c.name ? 'on' : ''}`} onClick={() => setCard(c.name)}>
+              <button key={c.name} className={`chip ${card === c.name ? 'on' : ''}`} disabled={bank} onClick={() => setCard(c.name)}>
                 {c.label}{c.owner ? <span className="chip-owner"> · {c.owner}</span> : null}
               </button>
             ))}
@@ -180,7 +187,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
 
         <label className="field">
           <span>Date</span>
-          <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input className="input" type="date" value={date} disabled={bank} onChange={(e) => setDate(e.target.value)} />
         </label>
 
         <label className="field">
@@ -190,7 +197,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
 
         {error && <p className="error">{error}</p>}
         <button className="btn primary block" onClick={save}>Save</button>
-        {txn && onDelete && (
+        {txn && onDelete && !bank && (
           <button className="btn danger block" onClick={async () => {
             if (await ask({ title: 'Delete this transaction?', message: `${txn.payee} on ${txn.date}`, confirmLabel: 'Delete', danger: true })) {
               onDelete(txn.id);

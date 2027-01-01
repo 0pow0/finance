@@ -100,6 +100,8 @@ export interface PendingCharge {
   amount: Cents;
   /** Best-guess category, for display. */
   category: string;
+  /** A card payment on its way, not a refund. */
+  payment?: boolean;
 }
 
 export const OPENING_ACCOUNT = 'Equity:Opening-Balances';

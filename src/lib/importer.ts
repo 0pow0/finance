@@ -2,7 +2,7 @@
 
 import { addDays, todayISO } from './dates';
 import {
-  OPENING_ACCOUNT, isCard, newId, nowISO, toAccountComponent,
+  OPENING_ACCOUNT, isCard, isCategory, newId, nowISO, toAccountComponent,
   type BankBalance, type ImportAccount, type Ledger, type PendingCharge, type Transaction,
 } from './ledger';
 import { parseCents } from './money';
@@ -179,6 +179,11 @@ function autoMap(ledger: Ledger, mapped: Set<string>, acct: { name: string; org:
   return { account: name, create: cardLabel(acct) };
 }
 
+/** Money coming in that pays the card off, as opposed to a refund. Same rule as scriptable/budget.js. */
+function isPaymentText(spend: number, t: { payee?: string; description?: string }): boolean {
+  return spend < 0 && PAYMENT_RE.test(`${t.description ?? ''} ${t.payee ?? ''}`);
+}
+
 function localDate(unix: number): string {
   return todayISO(new Date(unix * 1000));
 }
@@ -237,8 +242,9 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
     }
   }
 
-  const working: Ledger = { ...ledger, accounts };
   const history = learnHistory(ledger);
+  ledger = { ...ledger, transactions: matchedToBank(ledger, payload, now, history) };
+  const working: Ledger = { ...ledger, accounts };
   const added: Transaction[] = [];
   for (const t of payload.transactions) {
     if (t.pending) continue;
@@ -262,7 +268,7 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
         continue;
       }
     }
-    const isPayment = spend < 0 && PAYMENT_RE.test(raw);
+    const isPayment = isPaymentText(spend, t);
     const other = isPayment ? 'Assets:Bank:Checking' : guessCategory(working, payee, raw, history);
     added.push({
       id: newId(),
@@ -301,6 +307,7 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
         description: raw,
         amount: -cents,
         category: guessCategory(working, payee, raw, history),
+        ...(isPaymentText(-cents, t) ? { payment: true } : {}),
       });
     }
     pendingCharges[target] = { fetchedAt: payload.fetchedAt, items: items.sort((x, y) => (x.date < y.date ? 1 : -1)) };
@@ -488,6 +495,30 @@ export function importedCount(ledger: Ledger, importAccountId: string): { total:
     if (t.flag === '!') unreviewed++;
   }
   return { total, unreviewed };
+}
+
+/**
+ * The bank decides the amount, the date and whether money in is a payment or a refund. Put those
+ * back on imported transactions that say something else; categories and notes stay as you set them.
+ */
+function matchedToBank(ledger: Ledger, payload: ImportPayload, now: string, history: History): Transaction[] {
+  const bank = new Map(payload.transactions.filter((t) => !t.pending).map((t) => [`simplefin:${t.account}:${t.id}`, t]));
+  return ledger.transactions.map((t) => {
+    const b = t.externalId ? bank.get(t.externalId) : undefined;
+    const cents = b ? parseCents(b.amount) : null;
+    if (!b || !cents || t.postings.length !== 2) return t;
+    const card = t.postings.find((p) => isCard(p.account));
+    const other = t.postings.find((p) => p !== card);
+    if (!card || !other) return t;
+    const spend = -cents;
+    const date = localDate(b.transactedAt || b.posted);
+    const isPayment = isPaymentText(spend, b);
+    const raw = (b.payee || b.description || '').trim();
+    const account = isPayment === !isCategory(other.account) ? other.account
+      : isPayment ? 'Assets:Bank:Checking' : guessCategory(ledger, cleanPayee(raw) || 'Unknown', raw, history);
+    if (t.date === date && other.amount === spend && card.amount === -spend && account === other.account) return t;
+    return { ...t, date, postings: [{ account, amount: spend }, { account: card.account, amount: -spend }], updatedAt: now };
+  });
 }
 
 /** All pending charges, newest first, with the card they're on. */

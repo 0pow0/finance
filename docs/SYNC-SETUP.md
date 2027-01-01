@@ -28,7 +28,7 @@ This token can only touch `finance-data`, and everything in it is encrypted.
 
 ## 3. Turn on sync on each phone (1 min per phone)
 
-App → **Settings → Sync between phones → Set up sync**
+App → **Settings → Set up sync**
 - Data repo: `0pow0/finance-data`
 - GitHub token: paste
 - Name for this phone: e.g. `Alex's iPhone`

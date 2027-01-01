@@ -169,7 +169,7 @@ button.row:active { background: var(--surface-2); }
 .settings > h1 + h3 { margin-top: 0; }
 .settings-foot { padding: 8px 12px 0; }
 .settings-foot > p + p { margin-top: 8px; }
-.input.inline-select { width: auto; min-height: 36px; margin: -4px -8px -4px 0; padding: 4px 30px 4px 8px; border: 0; background-color: transparent; color: var(--muted); font-size: 15px; }
+.input.inline-select { width: auto; min-height: 36px; margin: -4px -8px -4px 0; padding: 4px 30px 4px 8px; border: 0; background-color: transparent; color: var(--muted); font-size: 16px; }
 .add-row { gap: 10px; color: var(--accent); font-weight: 600; }
 .add-row svg { width: 20px; height: 20px; }
 .after-list { margin-top: 12px; }

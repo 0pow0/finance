@@ -17,6 +17,7 @@ exported and checked with standard tools.
 - Encrypted backup download and restore; set up a second phone from the household key
 - Export to / import from a Beancount file
 - Works offline and installs to the iPhone Home Screen
+- Unlocks with Face ID (a passkey), next to the passphrase
 
 - Encrypted sync between both phones through a private GitHub repo (merges edits from both phones)
 - Daily automatic Chase & Amex import (SimpleFIN + scheduled job), auto-categorized, with a review
@@ -25,7 +26,6 @@ exported and checked with standard tools.
 ## Coming next
 
 1. Apple Pay capture through an iOS Shortcut
-2. Face ID unlock (passkey)
 
 ## How the security works
 

@@ -100,6 +100,40 @@ describe('sync', () => {
     expect(await repo.listDir(INBOX_DIR)).toHaveLength(0);
   });
 
+  it('delivers a long backlog even when the inbox cleanup is cut off, without duplicates later', async () => {
+    const repo = new FakeRepo();
+    const { a } = await twoPhones();
+    const la = (await syncLedger(a.ledger, deps(repo, a, 'A'))).ledger;
+    const pub = JSON.parse(repo.files.get(PUBLIC_KEY_PATH)!.text);
+    for (let i = 0; i < 20; i++) {
+      const fetchedAt = new Date(Date.UTC(2026, 9, 8 + i, 11)).toISOString();
+      const at = Date.parse(fetchedAt) / 1000;
+      repo.set(`${INBOX_DIR}/${fetchedAt.replace(/[:.]/g, '-')}.json`, JSON.stringify(await sealImport(pub.publicJwk, pub.kid, {
+        v: 1, fetchedAt,
+        accounts: [{ id: 'ACT1', name: 'Sapphire', org: 'Chase', currency: 'USD', balance: '-10.00', balanceDate: at }],
+        transactions: [{ id: `T${i}`, account: 'ACT1', posted: at, amount: '-1.00', description: `SHOP ${i}` }],
+      })));
+    }
+    const remove = repo.deleteFile.bind(repo);
+    let removed = 0;
+    repo.deleteFile = async (...args) => {
+      if (++removed > 3) throw new Error('offline');
+      return remove(...args);
+    };
+    let shown: Ledger | undefined;
+    const res = await syncLedger(la, { ...deps(repo, a, 'A'), onSaved: async (r) => { expect(removed).toBe(0); shown = r.ledger; } });
+    const bought = (l: Ledger) => l.transactions.filter((t) => t.source === 'simplefin').length;
+    expect(bought(shown!)).toBe(20);
+    expect(await repo.listDir(INBOX_DIR)).toHaveLength(17);
+
+    repo.deleteFile = remove;
+    const next = await syncLedger(res.ledger, deps(repo, a, 'A'));
+    expect(next.imported).toBe(0);
+    expect(bought(next.ledger)).toBe(20);
+    expect(Object.values(next.ledger.bankBalances!)[0].refreshedAt).toBe(Object.values(shown!.bankBalances!)[0].refreshedAt);
+    expect(await repo.listDir(INBOX_DIR)).toHaveLength(0);
+  });
+
   it('refuses data from a different household key', async () => {
     const repo = new FakeRepo();
     const one = await createVault('household one pass');

@@ -64,24 +64,26 @@ export function useSync(
     setStatus((s) => ({ state: 'syncing', at: 'at' in s ? s.at : undefined }));
     try {
       const before = ledgerRef.current;
-      const res = await syncLedger(before, {
+      await syncLedger(before, {
         client: new GitHubClient(cfg.repo, cfg.token),
         seal: (l) => session.sealForSync(l),
         open: (t) => session.openFromSync(t),
         device: cfg.deviceName,
+        onSaved: async (res) => {
+          const latest = ledgerRef.current;
+          if (!latest) return; // locked while syncing: keep nothing in memory; the next unlock syncs again
+          // If something changed on this phone while syncing, keep it and sync again.
+          const final = latest === before ? res.ledger : mergeLedgers(latest, res.ledger);
+          if (latest !== before) again.current = true;
+          await apply(final);
+          const at = new Date().toISOString();
+          const d = { ...deviceRef.current, lastSyncAt: at };
+          setDevice(d);
+          session.saveDeviceSettings(d).catch(() => {});
+          setStatus({ state: 'ok', at });
+          if (res.imported) onImported(res.imported);
+        },
       });
-      const latest = ledgerRef.current;
-      if (!latest) return; // locked while syncing: keep nothing in memory; the next unlock syncs again
-      // If something changed on this phone while syncing, keep it and sync again.
-      const final = latest === before ? res.ledger : mergeLedgers(latest, res.ledger);
-      if (latest !== before) again.current = true;
-      await apply(final);
-      const at = new Date().toISOString();
-      const d = { ...deviceRef.current, lastSyncAt: at };
-      setDevice(d);
-      session.saveDeviceSettings(d).catch(() => {});
-      setStatus({ state: 'ok', at });
-      if (res.imported) onImported(res.imported);
     } catch (e) {
       const message = e instanceof SyncError || e instanceof Error ? e.message : 'Sync failed.';
       setStatus((s) => ({ state: 'error', message, at: 'at' in s ? s.at : undefined }));

@@ -2,10 +2,11 @@
 //   1. read the synced ledger and merge it with this phone's copy,
 //   2. fold in any new bank imports waiting in inbox/,
 //   3. save the merged ledger back (retrying if the other phone saved at the same moment),
-//   4. publish the import public key for the daily job, and clear processed imports.
+//   4. publish the import public key for the daily job,
+//   5. hand the result to the app, then clear processed imports.
 
 import { generateImportKey, openImport, type SealedImport } from './ecies';
-import { ConflictError, type RepoClient } from './github';
+import { ConflictError, type RepoClient, type RepoFile } from './github';
 import { applyImport, assertPayload } from './importer';
 import type { Ledger } from './ledger';
 import { canonical, mergeLedgers } from './merge';
@@ -13,6 +14,8 @@ import { canonical, mergeLedgers } from './merge';
 export const LEDGER_PATH = 'ledger.enc.json';
 export const INBOX_DIR = 'inbox';
 export const PUBLIC_KEY_PATH = 'config/import-public-key.json';
+/** Imports read at once. One at a time, a few weeks' backlog outlasts the time the app stays open. */
+const READ_BATCH = 8;
 
 export interface SyncDeps {
   client: RepoClient;
@@ -21,6 +24,8 @@ export interface SyncDeps {
   /** Decrypt the synced file; throws if it belongs to a different household key. */
   open: (text: string) => Promise<Ledger>;
   device: string;
+  /** Called once the merged ledger is saved, before the slow inbox cleanup, so an interrupted cleanup loses nothing. */
+  onSaved?: (r: SyncResult) => Promise<void>;
 }
 
 export interface SyncResult {
@@ -42,8 +47,13 @@ export async function syncLedger(local: Ledger, deps: SyncDeps): Promise<SyncRes
     const inbox = await client.listDir(INBOX_DIR);
     const processed: typeof inbox = [];
     let imported = 0;
-    for (const entry of inbox.sort((a, b) => a.name.localeCompare(b.name))) {
-      const file = await client.getFile(entry.path);
+    inbox.sort((a, b) => a.name.localeCompare(b.name));
+    const files: (RepoFile | null)[] = [];
+    for (let i = 0; i < inbox.length; i += READ_BATCH) {
+      files.push(...(await Promise.all(inbox.slice(i, i + READ_BATCH).map((e) => client.getFile(e.path)))));
+    }
+    for (const [i, entry] of inbox.entries()) {
+      const file = files[i];
       if (!file) continue;
       try {
         const payload = await openImport(JSON.parse(file.text) as SealedImport, merged.importKeys ?? []);
@@ -80,9 +90,16 @@ export async function syncLedger(local: Ledger, deps: SyncDeps): Promise<SyncRes
       }
     }
 
-    // Imports are now safely inside the synced ledger.
-    for (const entry of processed) await client.deleteFile(entry.path, entry.sha, 'Imported');
+    const result: SyncResult = { ledger: merged, imported, pushed };
+    await deps.onSaved?.(result);
 
-    return { ledger: merged, imported, pushed };
+    // Imports are now safely inside the synced ledger. Any left over are skipped as duplicates and cleared next time.
+    try {
+      for (const entry of processed) await client.deleteFile(entry.path, entry.sha, 'Imported');
+    } catch (e) {
+      console.warn('Inbox cleanup stopped:', (e as Error).message);
+    }
+
+    return result;
   }
 }

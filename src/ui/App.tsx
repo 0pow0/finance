@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { monthOf, todayISO } from '../lib/dates';
 import { deleteTransaction, markReplaced, upsertTransaction, type Ledger, type Transaction } from '../lib/ledger';
-import { applyCategoryToSimilar, recategorize } from '../lib/importer';
+import { applyCategoryToSimilar, tidy } from '../lib/importer';
 import { loadVault, requestPersistence, type Session } from '../lib/vault';
 import { Activity } from './Activity';
 import { Icon } from './common';
@@ -94,12 +94,12 @@ export function App() {
     setLedger(next);
   }, [session]);
 
-  // Re-sort imported purchases with the latest classifier once per unlock.
-  const recategorizedFor = useRef<Session | null>(null);
+  // Put the latest category and card-name rules to work once per unlock.
+  const tidiedFor = useRef<Session | null>(null);
   useEffect(() => {
-    if (!session || !ledger || recategorizedFor.current === session) return;
-    recategorizedFor.current = session;
-    const next = recategorize(ledger);
+    if (!session || !ledger || tidiedFor.current === session) return;
+    tidiedFor.current = session;
+    const next = tidy(ledger);
     if (next !== ledger) void apply(next).then(() => sync.requestSync());
   });
 

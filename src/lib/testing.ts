@@ -39,6 +39,8 @@ export class FakeBank {
   bought: Bought[] = [];
   /** Some banks count pending charges in the balance. */
   countsPending = false;
+  /** Connections that need attention: still listed, with what they had on that day. */
+  stuck: Record<string, string> = {};
 
   /** `owed` is what was owed on each card before its first purchase here. */
   constructor(public connections: Array<{ id: string; card: string; name: string; org: string }>, public owed: Record<string, number> = {}) {}
@@ -60,19 +62,20 @@ export class FakeBank {
     const unix = (d: string) => Date.parse(`${d}T18:00:00Z`) / 1000;
     const dollars = (cents: number) => (-cents / 100).toFixed(2);
     const from = addDays(day, -days);
-    const pending = (card: string) => this.bought.filter((b) => b.card === card && b.date <= day && b.posted > day);
+    const until = (c: { id: string }) => this.stuck[c.id] ?? day;
+    const pending = (c: { id: string; card: string }) => this.bought.filter((b) => b.card === c.card && b.date <= until(c) && b.posted > until(c));
     const item = (c: { id: string }, b: Bought) => ({
       id: `${c.id}-${b.id}`, account: c.id, transactedAt: unix(b.date), amount: dollars(b.cents), description: b.text,
     });
     return {
       v: 1, fetchedAt: `${day}T${time}:00.000Z`,
       accounts: this.connections.map((c) => ({
-        id: c.id, name: c.name, org: c.org, currency: 'USD', balance: dollars(this.balance(c.card, day)), balanceDate: unix(day),
-        pending: dollars(pending(c.card).reduce((s, b) => s + b.cents, 0)),
+        id: c.id, name: c.name, org: c.org, currency: 'USD', balance: dollars(this.balance(c.card, until(c))), balanceDate: unix(until(c)),
+        pending: dollars(pending(c).reduce((s, b) => s + b.cents, 0)),
       })),
       transactions: this.connections.flatMap((c) => [
-        ...this.bought.filter((b) => b.card === c.card && b.posted >= from && b.posted <= day).map((b) => ({ ...item(c, b), posted: unix(b.posted) })),
-        ...pending(c.card).map((b) => ({ ...item(c, b), posted: 0, pending: true })),
+        ...this.bought.filter((b) => b.card === c.card && b.posted >= from && b.posted <= until(c)).map((b) => ({ ...item(c, b), posted: unix(b.posted) })),
+        ...pending(c).map((b) => ({ ...item(c, b), posted: 0, pending: true })),
       ]),
     };
   }

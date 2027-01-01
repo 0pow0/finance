@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
-import { fromBank } from '../lib/bankview';
-import { shortTitle } from '../lib/cards';
+import { counted, fromBank } from '../lib/bankview';
+import { cardAndOwner, groupByOwner, shortTitle } from '../lib/cards';
 import { isValidDate, todayISO } from '../lib/dates';
 import {
-  accountLabel, isCategory, newId, sortedTransactions, txnSides,
+  accountLabel, isCard, isCategory, newId, sortedTransactions, txnSides,
   type Ledger, type Transaction,
 } from '../lib/ledger';
-import { centsToDecimal, parseCents } from '../lib/money';
+import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
 import { Sheet, cards, categories, categoryGroup, shortDate, transferAccounts } from './common';
 import { useConfirm } from './confirm';
 
@@ -28,7 +28,8 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
   onClose: () => void;
 }) {
   const ask = useConfirm();
-  const cardList = cards(ledger);
+  const cardList = groupByOwner(ledger, cards(ledger), (a) => a.owner).flatMap((g) => g.items);
+  const isOpen = (name?: string | null) => cardList.some((a) => a.name === name);
   const catList = categories(ledger);
   const sides = txn ? txnSides(txn) : undefined;
   // Purchases, refunds and card payments are editable here; starting balances and adjustments aren't.
@@ -37,13 +38,17 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
   // The bank decides the amount, date, card and payment-or-purchase; the store, category and note are yours.
   const bank = !!txn && fromBank(txn);
   const bankPayment = bank && !isCategory(sides?.to?.account ?? '');
+  const uncounted = txn ? !bank && isCategory(sides?.to?.account ?? '') && !counted(ledger).has(txn.id) : ledger.transactions.some(fromBank);
 
   const [amount, setAmount] = useState(txn ? centsToDecimal(Math.abs(initialAmount)) : '');
   const [refund, setRefund] = useState(initialAmount < 0);
   const [payee, setPayee] = useState(txn?.payee ?? '');
   const [note, setNote] = useState(txn?.narration ?? '');
   const [date, setDate] = useState(txn?.date ?? todayISO());
-  const [card, setCard] = useState(sides?.from?.account ?? localStorage.getItem('lastCard') ?? cardList[0]?.name ?? '');
+  const [card, setCard] = useState(() => {
+    const last = localStorage.getItem('lastCard');
+    return sides?.from?.account ?? (isOpen(last) ? last! : cardList[0]?.name ?? '');
+  });
   const [category, setCategory] = useState(sides?.to?.account ?? '');
   const [touchedCategory, setTouchedCategory] = useState(!!txn);
   const [error, setError] = useState('');
@@ -67,7 +72,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
     if (!touchedCategory) {
       const u = lastUse(ledger, v);
       if (u.category) setCategory(u.category);
-      if (u.card && !txn) setCard(u.card);
+      if (u.card && !txn && isOpen(u.card)) setCard(u.card);
     }
   }
 
@@ -104,24 +109,39 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
     }
   }
 
-  if (!simple && txn) {
+  const facts = (note: string) => {
+    const own = ledger.accounts.find((a) => isCard(a.name) && txn?.postings.some((p) => p.account === a.name));
     return (
-      <Sheet title="Transaction" onClose={onClose}>
+      <div className="card">
+        <p className="big-number">{formatUSD(Math.abs(txn?.postings[0]?.amount ?? 0))}</p>
+        <p>{new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</p>
+        {own && <p>{cardAndOwner(ledger, own)}</p>}
+        <p className="tiny muted">{note}</p>
+      </div>
+    );
+  };
+
+  if (!simple && txn) {
+    const split = txn.postings.length > 2;
+    const opening = !!txn.externalId?.startsWith('opening:');
+    return (
+      <Sheet title={split ? 'Transaction' : txn.payee || 'Transaction'} onClose={onClose} viewOnly>
         <div className="stack">
-          <p className="muted small">
-            {txn.postings.length > 2
-              ? 'This transaction has several parts (split). Splits can be viewed here and edited in the Beancount file.'
-              : `${txn.payee}${txn.narration ? `: ${txn.narration}` : ''}. This is a bookkeeping entry, not spending.`}
-          </p>
-          <div className="list">
-            {txn.postings.map((p, i) => (
-              <div className="row" key={i}>
-                <span className="grow">{accountLabel(ledger, p.account)}</span>
-                <span className="amt">{centsToDecimal(p.amount)}</span>
-              </div>
-            ))}
-          </div>
-          {onDelete && <button className="btn danger block" onClick={() => remove(txn)}>Delete</button>}
+          {split ? (<>
+            <p className="muted small">This transaction has several parts (split). Splits can be viewed here and edited in the Beancount file.</p>
+            <div className="list">
+              {txn.postings.map((p, i) => (
+                <div className="row" key={i}>
+                  <span className="grow">{accountLabel(ledger, p.account)}</span>
+                  <span className="amt">{formatUSD(p.amount)}</span>
+                </div>
+              ))}
+            </div>
+          </>) : facts(
+            bank ? 'From the bank. Paying a card isn’t spending, its purchases already are.'
+              : opening ? 'What was owed before the first purchase in this app. It isn’t spending.'
+                : `${txn.narration ? `${txn.narration}. ` : ''}It isn’t spending.`)}
+          {onDelete && !bank && !opening && <button className="btn danger block" onClick={() => remove(txn)}>Delete</button>}
         </div>
       </Sheet>
     );
@@ -134,20 +154,28 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
   }
 
   return (
-    <Sheet title={txn ? 'Edit' : 'New spending'} onClose={onClose}>
+    <Sheet title={!txn ? 'New spending' : !bank ? 'Edit' : bankPayment ? 'Card payment' : refund ? 'Refund' : 'Purchase'} onClose={onClose}>
       <div className="stack">
-        {bank && <p className="muted small">Amount, date and card come from the bank.</p>}
-        {txn?.flag === '!' && <div className="notice">Imported — check the details and tap Save to mark it reviewed.</div>}
-        <div className="amount-wrap">
-          <span className="amount-currency">$</span>
-          <input className="amount-input" inputMode="decimal" placeholder="0.00" autoFocus={!txn}
-            style={{ width: `${Math.max(4, amount.length) + 0.6}ch` }}
-          value={amount} disabled={bank} onChange={(e) => setAmount(e.target.value)} aria-label="Amount" />
-        </div>
-        <div className="seg">
-          <button className={!refund ? 'on' : ''} disabled={bank} onClick={() => setRefund(false)}>Purchase</button>
-          <button className={refund ? 'on' : ''} disabled={bank} onClick={() => setRefund(true)}>Refund</button>
-        </div>
+        {bank ? facts('Amount, date and card come from the bank.') : (
+          <>
+            {uncounted && (
+              <p className="tiny muted">
+                {txn ? 'Added by hand. Card purchases come from the bank, so this one isn’t counted in the totals.'
+                  : 'Card purchases arrive from the bank by themselves. One you add by hand isn’t counted in the totals.'}
+              </p>
+            )}
+            <div className="amount-wrap">
+              <span className="amount-currency">$</span>
+              <input className="amount-input" inputMode="decimal" placeholder="0.00" autoFocus={!txn}
+                style={{ width: `${Math.max(4, amount.length) + 0.6}ch` }}
+                value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Amount" />
+            </div>
+            <div className="seg">
+              <button className={!refund ? 'on' : ''} onClick={() => setRefund(false)}>Purchase</button>
+              <button className={refund ? 'on' : ''} onClick={() => setRefund(true)}>Refund</button>
+            </div>
+          </>
+        )}
 
         <label className="field">
           <span>Where</span>
@@ -182,21 +210,25 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
           </select>
         </div>
 
-        <div className="field">
-          <span>Card</span>
-          <div className="chips">
-            {cardList.map((c) => (
-              <button key={c.name} className={`chip ${card === c.name ? 'on' : ''}`} disabled={bank} onClick={() => setCard(c.name)}>
-                {shortTitle(ledger, c)}{c.owner ? <span className="chip-owner"> · {c.owner}</span> : null}
-              </button>
-            ))}
-          </div>
-        </div>
+        {!bank && (
+          <>
+            <div className="field">
+              <span>Card</span>
+              <div className="chips">
+                {cardList.map((c) => (
+                  <button key={c.name} className={`chip ${card === c.name ? 'on' : ''}`} onClick={() => setCard(c.name)}>
+                    {shortTitle(ledger, c)}{c.owner ? <span className="chip-owner"> · {c.owner}</span> : null}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        <label className="field">
-          <span>Date</span>
-          <input className="input" type="date" value={date} disabled={bank} onChange={(e) => setDate(e.target.value)} />
-        </label>
+            <label className="field">
+              <span>Date</span>
+              <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            </label>
+          </>
+        )}
 
         <label className="field">
           <span>Note (optional)</span>
@@ -204,7 +236,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
         </label>
 
         {error && <p className="error">{error}</p>}
-        <button className="btn primary block" onClick={save}>Save</button>
+        <button className="btn primary block" onClick={save}>{txn?.flag === '!' ? 'Save as reviewed' : 'Save'}</button>
         {txn && onDelete && !bank && <button className="btn danger block" onClick={() => remove(txn)}>Delete</button>}
       </div>
     </Sheet>

@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { bankView, handEntered, pendingSpent } from './bankview';
-import { budgetReport } from './budget';
+import { bankView, counted, fromBank, handEntered, livePending, pendingSpent } from './bankview';
+import { budgetReport, categoryEntries, categorySpending, spendingByPerson } from './budget';
+import { monthOf } from './dates';
 import { applyImport, type ImportPayload } from './importer';
-import { newLedger, simpleTxn, upsertTransaction, type Ledger } from './ledger';
+import { isCard, newLedger, setPeople, simpleTxn, updateAccount, upsertTransaction, type Ledger } from './ledger';
 
 interface SfTxn { id: string; posted: number; transacted_at?: number; amount: string; description: string; payee?: string; pending?: boolean }
 interface SfAccount { id: string; name: string; currency: string; org: { name: string }; transactions: SfTxn[] }
@@ -42,6 +43,22 @@ const bank = (): SfAccount[] => [
   ] },
 ];
 
+/** Made-up bank data: several accounts, pending charges, refunds and payments. */
+const randomBank = (rnd: (n: number) => number): SfAccount[] => {
+  const names = ['Freedom Unlimited', 'Gold Card', 'Discover it', 'Total Checking', 'Savings', 'Blue Cash (1234)', 'HSA', 'Quicksilver'];
+  const texts = ['COSTCO', 'Payment Thank You-Mobile', 'AUTOPAY', 'AMZN MKTP', 'UBER', 'ONLINE TRANSFER', 'REFUND', 'PAYMENT FEE'];
+  return names.slice(0, 1 + rnd(names.length)).map((name, i): SfAccount => ({
+    id: `acc${i}`, name, currency: rnd(12) ? 'USD' : 'CAD', org: { name: ['Chase', 'American Express', 'Discover'][rnd(3)] },
+    transactions: Array.from({ length: rnd(15) }, (_, j): SfTxn => {
+      const day = at('2026-11-20') + rnd(50 * 86400), pending = !rnd(4);
+      return { id: `t${j}`, posted: pending ? 0 : day, ...(pending || rnd(2) ? { transacted_at: day - rnd(3) * 86400 } : {}),
+        amount: ((rnd(60000) - 45000) / 100).toFixed(2), description: texts[rnd(texts.length)], ...(rnd(2) ? { payee: texts[rnd(texts.length)] } : {}), pending };
+    }),
+  }));
+};
+const dice = (seed: number) => (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+const sum = (xs: Iterable<number>) => [...xs].reduce((s, x) => s + x, 0);
+
 describe('one source of truth: the bank feed', () => {
   it('counts pending, skips payments, and matches the phone widget', () => {
     const { ledger } = applyImport(newLedger('2026-12-01'), payload(bank(), '2026-12-31T12:00:00Z'));
@@ -74,25 +91,54 @@ describe('one source of truth: the bank feed', () => {
   });
 
   it('agrees with the phone widget on random bank data', () => {
-    let seed = 7;
-    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-    const names = ['Freedom Unlimited', 'Gold Card', 'Discover it', 'Total Checking', 'Savings', 'Blue Cash (1234)', 'HSA', 'Quicksilver'];
-    const texts = ['COSTCO', 'Payment Thank You-Mobile', 'AUTOPAY', 'AMZN MKTP', 'UBER', 'ONLINE TRANSFER', 'REFUND', 'PAYMENT FEE'];
+    const rnd = dice(7);
     for (let run = 0; run < 200; run++) {
-      const accounts = names.slice(0, 1 + rnd(names.length)).map((name, i): SfAccount => ({
-        id: `acc${i}`, name, currency: rnd(12) ? 'USD' : 'CAD', org: { name: ['Chase', 'American Express', 'Discover'][rnd(3)] },
-        transactions: Array.from({ length: rnd(15) }, (_, j): SfTxn => {
-          const day = at('2026-11-20') + rnd(50 * 86400), pending = !rnd(4);
-          return { id: `t${j}`, posted: pending ? 0 : day, ...(pending || rnd(2) ? { transacted_at: day - rnd(3) * 86400 } : {}),
-            amount: ((rnd(60000) - 45000) / 100).toFixed(2), description: texts[rnd(texts.length)], ...(rnd(2) ? { payee: texts[rnd(texts.length)] } : {}), pending };
-        }),
-      }));
+      const accounts = randomBank(rnd);
       const { ledger } = applyImport(newLedger('2026-11-01'), payload(accounts, '2027-01-10T12:00:00Z'));
       for (const [y, m] of [[2026, 11], [2026, 12], [2027, 1]]) {
         const month = `${y}-${String(m).padStart(2, '0')}`;
         const w = widget(accounts, y, m);
         expect([run, month, cents(w.spent), cents(w.pending)]).toEqual([run, month, total(ledger, month), pendingSpent(bankView(ledger), month)]);
       }
+    }
+  });
+
+  it('drops the pending charges of a card that no longer arrives', () => {
+    let { ledger } = applyImport(newLedger('2026-12-01'), payload(bank(), '2026-12-31T12:00:00Z'));
+    expect(livePending(ledger)).toHaveLength(2);
+    ({ ledger } = applyImport(ledger, payload([bank()[1]], '2027-01-05T12:00:00Z')));
+    expect(livePending(ledger)).toEqual([]);
+    expect(total(ledger, '2026-12')).toBe(10010 - 2005);
+  });
+
+  it('adds up to the same total by person, by category, by purchase and by day', () => {
+    const rnd = dice(11);
+    for (let run = 0; run < 80; run++) {
+      let { ledger } = applyImport(newLedger('2026-11-01'), payload(randomBank(rnd), '2027-01-10T12:00:00Z'));
+      ledger = ledger.accounts.filter((a) => isCard(a.name))
+        .reduce((l, a, i) => updateAccount(l, a.name, { owner: ['Ana', 'Ben', undefined][i % 3] }), setPeople(ledger, ['Ana', 'Ben']));
+      ledger = upsertTransaction(ledger, simpleTxn({ date: '2026-12-20', payee: 'Cash', amount: 7700, card: ledger.accounts.find((a) => isCard(a.name))!.name, category: 'Expenses:Other' }));
+      const view = bankView(ledger);
+      const counts = counted(ledger);
+      for (const month of ['2026-11', '2026-12', '2027-01']) {
+        const whole = total(ledger, month);
+        const people = spendingByPerson(view, month);
+        expect(sum(people.values())).toBe(whole);
+        for (const person of [undefined, 'Ana', 'Ben']) {
+          const rows = categorySpending(view, month, person);
+          expect(sum(rows.map((r) => r.spent))).toBe(person ? people.get(person) ?? 0 : whole);
+          for (const r of rows) {
+            const list = categoryEntries(view, r.account, month, { person });
+            expect(sum(list.map((e) => e.amount))).toBe(r.spent);
+            expect(new Set(list.map((e) => e.t.id)).size).toBe(list.length);
+          }
+        }
+        expect(sum(view.transactions.filter((t) => monthOf(t.date) === month).map((t) => counts.get(t.id) ?? 0))).toBe(whole);
+      }
+      // Payments never count. An entry by hand counts only while there is no bank data yet.
+      const bankStart = ledger.transactions.filter(fromBank).map((t) => t.date).sort()[0];
+      expect(ledger.transactions.filter((t) => counts.has(t.id) && t.payee === 'Card payment')).toEqual([]);
+      expect(ledger.transactions.some((t) => counts.has(t.id) && t.payee === 'Cash')).toBe(!bankStart || '2026-12-20' < bankStart);
     }
   });
 });

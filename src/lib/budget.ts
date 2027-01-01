@@ -1,5 +1,5 @@
 import { addMonths, monthOf } from './dates';
-import { isCategory, ownerMap, txnOwner, type BudgetEntry, type BudgetMode, type Ledger } from './ledger';
+import { isCategory, ownerMap, sortedTransactions, txnOwner, type BudgetEntry, type BudgetMode, type Ledger, type Transaction } from './ledger';
 import type { Cents } from './money';
 
 export interface BudgetRow {
@@ -109,6 +109,16 @@ export function categorySpending(ledger: Ledger, month: string, person?: string)
     for (const p of t.postings) if (isCategory(p.account)) totals.set(p.account, (totals.get(p.account) ?? 0) + p.amount);
   }
   return [...totals].filter(([, v]) => v !== 0).map(([account, spent]) => ({ account, spent })).sort((a, b) => b.spent - a.spent);
+}
+
+/** The transactions behind a category's total in a month, newest first. A budget's total has the subcategories in it (`sub`). */
+export function categoryEntries(ledger: Ledger, account: string, month: string, { person, sub }: { person?: string; sub?: boolean } = {}): Array<{ t: Transaction; amount: Cents }> {
+  const owners = ownerMap(ledger);
+  const counts = (a: string) => (sub ? within(a, account) : a === account);
+  return sortedTransactions(ledger)
+    .filter((t) => monthOf(t.date) === month && (!person || txnOwner(ledger, t, owners) === person))
+    .map((t) => ({ t, amount: t.postings.filter((p) => counts(p.account)).reduce((s, p) => s + p.amount, 0) }))
+    .filter((r) => r.amount !== 0);
 }
 
 /** Total spending per card owner in a month. Key '' = cards without an owner. */

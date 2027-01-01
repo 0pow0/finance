@@ -1,5 +1,6 @@
 // Telling cards apart: which bank account feeds a card, whose it is, and which cards are really the same one.
 
+import { addDays } from './dates';
 import { NEAR, bankIds, byHand, feedOf, itemNames, on, pairUp, samePosted, type Listed } from './doubles';
 import { ADJUSTMENT_ACCOUNT, isCard, isCategory, nowISO, toAccountComponent, type Account, type ImportAccount, type Ledger, type Transaction } from './ledger';
 import type { Cents } from './money';
@@ -12,14 +13,24 @@ export function shortBank(org: string): string {
   return org.replace(/\b(bank|n\.?a\.?|card services|financial|credit card)\b/gi, '').replace(/\s+/g, ' ').trim();
 }
 
+const BANKS = ['chase', 'american express', 'amex', 'citi', 'capital one', 'discover', 'wells fargo', 'bank of america', 'us bank', 'barclays', 'apple card'];
+const knownBank = (org: string) => BANKS.find((b) => org.toLowerCase().includes(b));
+
 /** "Chase Bank", "Chase Bank Ana", "JPMorgan Chase" all count as Chase. */
 function bankBrand(org: string): string {
-  const o = org.toLowerCase();
-  for (const b of ['chase', 'american express', 'amex', 'citi', 'capital one', 'discover', 'wells fargo', 'bank of america', 'us bank', 'barclays', 'apple card']) {
-    if (o.includes(b)) return b === 'amex' ? 'american express' : b;
-  }
-  return shortBank(org).toLowerCase().split(' ')[0] ?? o;
+  const known = knownBank(org);
+  if (known) return known === 'amex' ? 'american express' : known;
+  return shortBank(org).toLowerCase().split(' ')[0] ?? org.toLowerCase();
 }
+
+/** The bank alone, without the rest of the login's name: "Chase Bank Ana" -> "Chase", "Citibank" -> "Citi". */
+export function bankName(org: string): string {
+  const known = knownBank(org);
+  if (!known || bankBrand(org) === 'american express') return shortBank(org);
+  const i = org.toLowerCase().indexOf(known);
+  return org.slice(i, i + known.length);
+}
+
 const sameBank = (x: string, y: string) => bankBrand(x) === bankBrand(y);
 
 /** The card number's last digits in a bank account's name: "Sapphire (...1234)" -> "1234". */
@@ -49,9 +60,15 @@ export function cardTitle(ledger: Ledger, card: Account): string {
   return digits && !card.label.includes(digits) ? `${card.label} ••${digits}` : card.label;
 }
 
-/** A card's name for lists of purchases: the last digits only when another card is called the same. */
+/** A card's name for next to its owner: the last digits only when another card could be meant. */
 export function shortTitle(ledger: Ledger, card: Account): string {
-  return openCards(ledger).some((a) => a.name !== card.name && sameText(a.label, card.label)) ? cardTitle(ledger, card) : card.label;
+  const unclear = (a: Account) => a.name !== card.name && sameText(a.label, card.label) && (a.owner === card.owner || !a.owner || !card.owner);
+  return openCards(ledger).some(unclear) ? cardTitle(ledger, card) : card.label;
+}
+
+/** "Chase Sapphire · Ana", kept together when the line breaks. */
+export function cardAndOwner(ledger: Ledger, a: Account, owner = true): string {
+  return `${shortTitle(ledger, a)}${owner && a.owner ? `\u00a0·\u00a0${a.owner}` : ''}`;
 }
 
 /** Bank accounts still arriving that go into the same card. More than one means two cards got mixed. */
@@ -120,7 +137,8 @@ export interface Bought {
   names: string[];
 }
 
-export const boughtOn = (ledger: Ledger, card?: string | null): Bought[] => (card ? bankTxns(ledger, card) : [])
+export const boughtOn = (ledger: Ledger, card?: string | null, feed?: string): Bought[] => (card ? bankTxns(ledger, card) : [])
+  .filter((t) => !feed || feedOf(t.externalId) === feed)
   .map((t) => ({ date: t.date, posted: listedOn(t), amount: amountOn(t, card!), names: itemNames(t.payee, t.narration) }));
 
 /** On the days that both lists cover: how many purchases are on both, and how many the longer and the shorter one have. */
@@ -160,9 +178,17 @@ function twins(ledger: Ledger, from: string, into: string): Map<string, Transact
 /** How many transactions mergeCards would count once instead of twice. */
 export const sharedCount = (ledger: Ledger, from: string, into: string) => twins(ledger, from, into).size;
 
-/** Whether both cards are still getting their own data from the bank. */
-export const bothConnected = (ledger: Ledger, x: string, y: string) =>
-  [x, y].every((c) => liveFeeds(ledger, c).length > 0);
+/** When the bank last gave data for a card. */
+const refreshed = (ledger: Ledger, card: string) => {
+  const b = ledger.bankBalances?.[card];
+  return b?.refreshedAt ?? b?.fetchedAt ?? '';
+};
+
+/** Whether both cards are still getting their own data from the bank. A connection that stopped stays in the import. */
+function bothConnected(ledger: Ledger, x: string, y: string): boolean {
+  const days = [x, y].map((c) => refreshed(ledger, c).slice(0, 10)).sort();
+  return [x, y].every((c) => liveFeeds(ledger, c).length > 0) && (!days[0] || addDays(days[0], 2) >= days[1]);
+}
 
 export interface Duplicate {
   from: Account;
@@ -196,9 +222,14 @@ export function findDuplicates(ledger: Ledger): Duplicate[] {
       const reconnected = sameCard && !ownersDiffer && !bothConnected(ledger, x.a.name, y.a.name)
         && !twoCards(boughtOn(ledger, x.a.name), boughtOn(ledger, y.a.name));
       const oneNumber = any(sameNumber) && shared >= most * 0.6;
-      if (!samePurchases && !reconnected && !oneNumber) continue;
-      // Every purchase on both, or nearly, can't be chance. With few of them, the bank's name for the card has to agree.
-      const certain = !ownersDiffer && (oneNumber || (shared >= 5 && shared >= most * 0.9) || (shared >= 3 && shared === most && sameCard));
+      const [owed, other] = [x, y].map((c) => ledger.bankBalances?.[c.a.name]?.amount);
+      const sameBalance = !!owed && owed === other;
+      // A card that is hardly used: one name, and nothing on one that isn't on the other.
+      const alike = sameCard && shared === most && (shared > 0 || sameBalance || (owed === 0 && other === 0 && !ownersDiffer));
+      if (!samePurchases && !reconnected && !oneNumber && !alike) continue;
+      // Every purchase on both, or nearly, can't be chance. With few of them, the bank's name for the card has to agree,
+      // and with one or two also the balance. Same rule as scriptable/budget.js.
+      const certain = !ownersDiffer && (oneNumber || (shared >= 5 && shared >= most * 0.9) || (alike && shared >= (sameBalance ? 1 : 3)));
       // Keep the card that has an owner, else the one with more history.
       const keepX = !!x.a.owner !== !!y.a.owner ? !!x.a.owner : x.txns.length >= y.txns.length;
       out.push(keepX ? { from: y.a, into: x.a, shared, certain } : { from: x.a, into: y.a, shared, certain });
@@ -241,15 +272,12 @@ export function mergeCertain(ledger: Ledger): Ledger {
 function skipCopies(ledger: Ledger): Ledger {
   let l = ledger;
   for (const { name: card } of openCards(ledger)) {
-    const [main, ...others] = liveFeeds(l, card).sort((a, b) => (a.updatedAt ?? '').localeCompare(b.updatedAt ?? '') || a.id.localeCompare(b.id));
+    const broughtBy = (feed: string) => boughtOn(l, card, feed);
+    const last = (feed: string) => broughtBy(feed).map((t) => t.posted).sort().pop() ?? '';
+    const [main, ...others] = liveFeeds(l, card).sort((a, b) =>
+      last(b.id).localeCompare(last(a.id)) || (a.updatedAt ?? '').localeCompare(b.updatedAt ?? '') || a.id.localeCompare(b.id));
     for (const f of others) {
-      const [x, y] = [main, f].map((g) => bankTxns(l, card).filter((t) => feedOf(t.externalId) === g.id));
-      const left = y.map((t) => `${t.date}|${amountOn(t, card)}`);
-      const shared = x.filter((t) => {
-        const i = left.indexOf(`${t.date}|${amountOn(t, card)}`);
-        return i >= 0 && left.splice(i, 1);
-      }).length;
-      const most = Math.max(...[x, y].map((list) => list.filter((t) => listedOn(t) >= firstDay(x, y)).length));
+      const { shared, most } = inCommon(broughtBy(main.id), broughtBy(f.id));
       if (shared < 3 || shared < most * 0.9) continue;
       const waiting = l.pendingCharges?.[card];
       l = {
@@ -262,14 +290,10 @@ function skipCopies(ledger: Ledger): Ledger {
   return l;
 }
 
-/** The first day that both lists cover. */
-const firstDay = (x: Transaction[], y: Transaction[]) =>
-  [x, y].map((list) => list.map(listedOn).sort()[0] ?? '').sort()[1];
-
 /**
  * Turn two cards that are really one into one: everything on `from` moves to `into`, transactions the
  * bank reported on both are kept once, and `from` goes away. The owner, name and reviews of `into` are
- * kept. If both bank accounts are still arriving, only the one of `into` is imported from now on.
+ * kept. If both bank accounts are still arriving, only the one with the newer data is imported from now on.
  */
 export function mergeCards(ledger: Ledger, from: string, into: string): Ledger {
   if (from === into || !isCard(from) || !isCard(into)) return ledger;
@@ -298,11 +322,14 @@ export function mergeCards(ledger: Ledger, from: string, into: string): Ledger {
       transactions.push(t);
     }
   }
-  const keepFeed = liveFeeds(ledger, into).length > 0;
+  const [its, others] = [into, from].map((c) => liveFeeds(ledger, c).length);
+  const keepFeed = its > 0 && !(its === 1 && others > 0 && refreshed(ledger, from) > refreshed(ledger, into));
+  const skipped = keepFeed ? from : into;
   const importAccounts = Object.fromEntries(Object.entries(ledger.importAccounts ?? {}).map(([id, a]): [string, ImportAccount] => {
     const moved = a.copyOf === from ? { ...a, copyOf: into } : a;
-    if (a.account !== from) return [id, moved === a ? a : { ...moved, updatedAt: now }];
-    return [id, { ...moved, updatedAt: now, ...(keepFeed && isLive(ledger, id) ? { account: null, copyOf: into } : { account: into }) }];
+    if (a.account === skipped && isLive(ledger, id)) return [id, { ...moved, account: null, copyOf: into, updatedAt: now }];
+    if (a.account === from) return [id, { ...moved, account: into, updatedAt: now }];
+    return [id, moved === a ? a : { ...moved, updatedAt: now }];
   }));
   const moveNewer = <T extends { fetchedAt: string }>(m: Record<string, T>) => {
     const out = { ...m };

@@ -1,10 +1,13 @@
 import { useEffect, type ReactNode } from 'react';
+import type { Alike } from '../lib/balances';
 import type { Ledger } from '../lib/ledger';
 import { isCard, isCategory } from '../lib/ledger';
 
-export function Sheet({ title, onClose, children, action }: {
+export function Sheet({ title, onClose, children, action, viewOnly }: {
   title: string;
   onClose: () => void;
+  /** Nothing in it is waiting to be saved, so it closes with Done. */
+  viewOnly?: boolean;
   children: ReactNode;
   action?: ReactNode;
 }) {
@@ -17,7 +20,7 @@ export function Sheet({ title, onClose, children, action }: {
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
-          <button className="btn link sheet-cancel" onClick={onClose}>Cancel</button>
+          <button className="btn link sheet-cancel" onClick={onClose}>{viewOnly ? 'Done' : 'Cancel'}</button>
           <h2 className="sheet-title">{title}</h2>
           <div className="sheet-action">{action}</div>
         </div>
@@ -82,6 +85,15 @@ export function readFileText(accept: string): Promise<string | null> {
     };
     input.click();
   });
+}
+
+/** On a purchase that looks exactly like another one: whether both are real. */
+export function AlikeNote({ alike }: { alike?: Alike }) {
+  if (!alike) return null;
+  const times = alike.count === 2 ? 'twice' : `${alike.count} times`;
+  return alike.real
+    ? <div className="tiny muted">The bank lists this purchase {times}</div>
+    : <div className="tiny warn">Here {times}, and the card doesn’t match the bank</div>;
 }
 
 export function cards(ledger: Ledger) {

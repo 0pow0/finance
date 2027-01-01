@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cardBalances, setOpening } from './balances';
+import { counted } from './bankview';
 import { fromBeancount, toBeancount } from './beancount';
 import { countedOnce, keepApart, shortTitle } from './cards';
 import { addDays } from './dates';
@@ -52,6 +53,26 @@ describe('one bank login connected twice at the same time', () => {
     expectOff(l, []);
   });
 
+  it('also when a card is hardly used; with nothing to go by, it asks', () => {
+    for (const name of ['Chase Freedom (1234)', 'Chase Freedom']) {
+      for (const n of [0, 1, 2, 3]) {
+        for (const owed of [0, 20000]) {
+          for (const joined of [10, 14]) {
+            const bank = new FakeBank([conn('a1', 'freedom', name)], { freedom: owed });
+            shop(bank, 'freedom', 1, n);
+            let l = read(newLedger(START), ...(joined > 10 ? [bank.file(D(10))] : []));
+            bank.connections.push(conn('b1', 'freedom', name, 'Chase Bank Ana'));
+            l = read(l, bank.file(D(joined)));
+            l = read(l, bank.file(D(20), 45));
+            expect([...counted(l).values()].reduce((s, c) => s + c, 0)).toBe(bank.bought.reduce((s, b) => s + b.cents, 0));
+            const asked = questions(l, cardBalances(l)).map((q) => q.kind);
+            expect([open(l).length, asked]).toEqual(n || name.includes('1234') ? [1, []] : [2, ['same']]);
+          }
+        }
+      }
+    }
+  });
+
   it('goes on with the connection that is left when either one is removed', () => {
     for (const kept of ['a', 'b']) {
       const bank = twice();
@@ -93,6 +114,124 @@ describe('one bank login connected twice at the same time', () => {
     l = read(l, bank.file(D(32), 45, '21:00'));
     expect(open(l)).toHaveLength(2);
     expect(purchases(l)).toHaveLength(53);
+    expectOff(l, []);
+  });
+});
+
+describe('a bank login that needs attention stays listed, with its old data', () => {
+  const ana = 'Chase Bank Ana';
+  const spent = (l: Ledger) => [...counted(l).values()].reduce((s, c) => s + c, 0);
+  const bought = (bank: FakeBank, day: number) => bank.bought.filter((b) => b.date <= D(day)).reduce((s, b) => s + b.cents, 0);
+  /** Every purchase the bank has by a day is here once, on one card that matches the bank today, and nothing is asked. */
+  function expectRight(l: Ledger, bank: FakeBank, day: number) {
+    expect(open(l)).toHaveLength(1);
+    expect(spent(l)).toBe(bought(bank, day));
+    const ids = purchases(l).map((t) => t.externalId!.split('-').pop()!);
+    expect([...ids].sort()).toEqual(bank.bought.filter((b) => b.posted <= D(day)).map((b) => b.id).sort());
+    const [card] = cardBalances(l).filter((c) => c.account.name === open(l)[0].name);
+    expect([card.owed, card.bank?.status]).toEqual([bank.balance('freedom', D(day)), 'match']);
+    expect(questions(l, cardBalances(l))).toEqual([]);
+  }
+
+  for (const name of ['Chase Freedom (1234)', 'Chase Freedom']) {
+    it(`${name}: the new connection takes over`, () => {
+      const bank = new FakeBank([conn('a1', 'freedom', name)], { freedom: 20000 });
+      shop(bank, 'freedom', 1, 45);
+      let l = newLedger(START);
+      for (let n = 10; n <= 20; n++) l = read(l, bank.file(D(n)));
+      bank.stuck.a1 = D(20);
+      bank.connections.push(conn('b1', 'freedom', name, ana));
+      for (let n = 24; n <= 44; n++) {
+        l = read(l, bank.file(D(n)));
+        expectRight(l, bank, n);
+      }
+      expectOff(l, []);
+    });
+
+    it(`${name}: connected again only after two weeks, and a longer import fills the gap`, () => {
+      const bank = new FakeBank([conn('a1', 'freedom', name)], { freedom: 20000 });
+      shop(bank, 'freedom', 1, 45);
+      let l = newLedger(START);
+      for (let n = 10; n <= 20; n++) l = read(l, bank.file(D(n)));
+      bank.stuck.a1 = D(20);
+      l = read(l, bank.file(D(34)));
+      bank.connections.push(conn('b1', 'freedom', name, ana));
+      l = read(l, bank.file(D(35)), bank.file(D(36)));
+      // Until then it asks: the same card, or what is missing on it.
+      expect(questions(l, cardBalances(l))).toHaveLength(1);
+      l = read(l, bank.file(D(37), 45));
+      expectRight(l, bank, 37);
+      for (let n = 38; n <= 44; n++) l = read(l, bank.file(D(n)));
+      expectRight(l, bank, 44);
+      expectOff(l, []);
+    });
+
+    it(`${name}: of two connections, either one can stop and come back`, () => {
+      for (const first of ['a1', 'b1']) {
+        const bank = new FakeBank([conn('a1', 'freedom', name), conn('b1', 'freedom', name, ana)], { freedom: 20000 });
+        shop(bank, 'freedom', 1, 70);
+        let l = newLedger(START);
+        for (let n = 10; n <= 20; n++) l = read(l, bank.file(D(n)));
+        expectRight(l, bank, 20);
+        bank.stuck = { [first]: D(20) };
+        for (let n = 21; n <= 40; n++) {
+          l = read(l, bank.file(D(n)));
+          expectRight(l, bank, n);
+        }
+        bank.stuck = {};
+        l = read(l, bank.file(D(41)));
+        expectRight(l, bank, 41);
+        bank.stuck = { [first === 'a1' ? 'b1' : 'a1']: D(41) };
+        for (let n = 42; n <= 60; n++) l = read(l, bank.file(D(n)));
+        expectRight(l, bank, 60);
+        bank.connections = bank.connections.filter((c) => c.id === first);
+        for (let n = 61; n <= 69; n++) l = read(l, bank.file(D(n)));
+        expectRight(l, bank, 69);
+        expectOff(l, []);
+      }
+    });
+  }
+
+  it('leaves the same kind of card of another person alone', () => {
+    const bank = new FakeBank([conn('a1', 'freedom', 'Chase Freedom')], { freedom: 20000, bens: 50000 });
+    shop(bank, 'freedom', 1, 45);
+    shop(bank, 'bens', 1, 45, 2);
+    let l = newLedger(START);
+    for (let n = 10; n <= 20; n++) l = read(l, bank.file(D(n)));
+    bank.stuck.a1 = D(20);
+    bank.connections.push(conn('c1', 'bens', 'Chase Freedom', 'Chase Bank Ben'));
+    for (let n = 24; n <= 44; n++) l = read(l, bank.file(D(n)));
+    expect(open(l)).toHaveLength(2);
+    expectOff(l, []);
+    bank.stuck = {};
+    l = read(l, bank.file(D(45), 45));
+    expect(open(l)).toHaveLength(2);
+    expect(purchases(l)).toHaveLength(bank.bought.filter((b) => b.posted <= D(45)).length);
+    expect(spent(l)).toBe(bought(bank, 45));
+    expectOff(l, []);
+  });
+
+  it('asks when the two have no days in common, and keeps to the answer', () => {
+    const bank = new FakeBank([conn('a1', 'freedom', 'Chase Freedom')], { freedom: 20000, bens: 50000 });
+    shop(bank, 'freedom', 1, 50);
+    shop(bank, 'bens', 24, 50, 2);
+    let l = newLedger(START);
+    for (let n = 10; n <= 20; n++) l = read(l, bank.file(D(n)));
+    bank.stuck.a1 = D(20);
+    l = read(l, bank.file(D(34)));
+    bank.connections.push(conn('c1', 'bens', 'Chase Freedom', 'Chase Bank Ben'));
+    l = read(l, bank.file(D(35)));
+    const asked = questions(l, cardBalances(l));
+    expect(asked.map((q) => q.kind)).toEqual(['same']);
+    l = keepApart(l, open(l)[0].name, open(l)[1].name);
+    for (let n = 36; n <= 40; n++) l = read(l, bank.file(D(n)));
+    expect(questions(l, cardBalances(l))).toEqual([]);
+    bank.stuck = {};
+    l = read(l, bank.file(D(45), 45));
+    expect(open(l)).toHaveLength(2);
+    expect(questions(l, cardBalances(l))).toEqual([]);
+    expect(purchases(l)).toHaveLength(bank.bought.filter((b) => b.posted <= D(45)).length);
+    expect(spent(l)).toBe(bought(bank, 45));
     expectOff(l, []);
   });
 });
@@ -438,6 +577,10 @@ describe('what the app asks', () => {
     const card = l.importAccounts!.a.account!;
     for (const a of open(l)) l = updateAccount(l, a.name, { label: a.name === l.importAccounts!.c.account ? 'Gold' : 'Freedom' });
     expect(open(l).map((a) => shortTitle(l, a)).sort()).toEqual(['Freedom ••1234', 'Freedom ••5678', 'Gold']);
+    // The owner stands next to it, so the digits aren't needed once the two are two people's.
+    const owned = (ben: string) => open(l).reduce((x, a) => updateAccount(x, a.name, { owner: a.name === l.importAccounts!.b.account ? ben : 'Ana' }), setPeople(l, ['Ana', 'Ben']));
+    expect(open(owned('Ben')).map((a) => shortTitle(owned('Ben'), a)).sort()).toEqual(['Freedom', 'Freedom', 'Gold']);
+    expect(open(owned('Ana')).map((a) => shortTitle(owned('Ana'), a)).sort()).toEqual(['Freedom ••1234', 'Freedom ••5678', 'Gold']);
 
     expect(countedOnce(l, card)).toBe(0);
     const copies = purchases(l).filter((t) => on(card, t)).slice(0, 4)

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { fromBeancount, toBeancount } from '../lib/beancount';
-import { liveFeeds, shortTitle } from '../lib/cards';
+import { cardInfo, cardTitle, groupByOwner, liveFeeds } from '../lib/cards';
 import { todayISO } from '../lib/dates';
 import {
   SHARED, addAccount, deleteAccounts, isAccountUsed, isCard, isCategory, removePerson, renamePerson, setPeople, startOver, toAccountComponent, updateAccount,
@@ -96,11 +96,8 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
           .map(([id, a]) => (
           <button className="row" key={id} onClick={() => setDialog({ kind: 'bank', id })}>
             <span className="grow">
-              <span className="title block">{a.name}</span>
-              <span className="tiny muted block">{a.org}</span>
-            </span>
-            <span className="settings-row-value">
-              {feedLabel(ledger, a)}
+              <span className="block">{a.name}</span>
+              <span className="tiny muted block">{[a.org, feedNote(ledger, a)].filter(Boolean).join(' · ')}</span>
             </span>
           </button>
         ))}
@@ -112,7 +109,7 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
           <button className="row" key={p} onClick={() => setDialog({ kind: 'person', name: p })}>
             <span className="grow">{p}</span>
             <span className="settings-row-value">
-              {cardAccounts.filter((a) => a.owner === p).length} card{cardAccounts.filter((a) => a.owner === p).length === 1 ? '' : 's'}
+              {activeCards.filter((a) => a.owner === p).length} card{activeCards.filter((a) => a.owner === p).length === 1 ? '' : 's'}
             </span>
           </button>
         ))}
@@ -120,14 +117,21 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
       </div>
 
       <h3>Cards</h3>
+      {groupByOwner(ledger, showHidden ? cardAccounts : activeCards, (a) => a.owner).map((g) => (
+        <div key={g.owner ?? ''}>
+          {!!ledger.people?.length && <div className="day-head"><span>{g.owner ?? 'No owner yet'}</span></div>}
+          <div className="list">
+            {g.items.map((a) => (
+              <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'card', account: a })}>
+                <span className="grow">{cardTitle(ledger, a)}</span>
+                {!cardInfo(ledger, a.name).connected && <span className="settings-row-value">Not connected</span>}
+                {a.closed && <span className="badge">Hidden</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
       <div className="list">
-        {(showHidden ? cardAccounts : activeCards).map((a) => (
-          <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'card', account: a })}>
-            <span className="grow">{a.label}</span>
-            <span className="settings-row-value">{a.owner ?? (ledger.people?.length ? 'No owner' : '')}</span>
-            {a.closed && <span className="badge">Hidden</span>}
-          </button>
-        ))}
         <button className="row" onClick={() => setDialog({ kind: 'account', type: 'card' })}><span className="grow">+ Add a card</span></button>
         {hiddenCards.length > 0 && (
           <button className="row" onClick={() => setShowHidden(!showHidden)}>
@@ -513,13 +517,15 @@ function SyncSheet({ sync, onClose, toast }: { sync: SyncControls; onClose: () =
   );
 }
 
-/** The card a bank account goes into. */
-function feedLabel(ledger: Ledger, a: ImportAccount): string {
+/** Where a bank account goes, when that isn't simply the card of the same name. */
+function feedNote(ledger: Ledger, a: ImportAccount): string {
   const name = a.account ?? a.copyOf;
   if (!name) return 'Not imported';
+  if (!a.account) return 'Connected twice, this one is skipped';
   const card = ledger.accounts.find((x) => x.name === name);
-  const label = card ? shortTitle(ledger, card) : name;
-  return a.account ? label : `Second connection of ${label}`;
+  const label = card ? cardTitle(ledger, card) : name;
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return plain(label) === plain(a.name) ? '' : `Goes into ${label}`;
 }
 
 function BankAccountSheet({ ledger, id, onSave, onClose }: {
@@ -563,15 +569,13 @@ function BankAccountSheet({ ledger, id, onSave, onClose }: {
           <span>Import its transactions into</span>
           <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">Don’t import this account</option>
-            {options.map((a) => <option key={a.name} value={a.name}>{shortTitle(ledger, a)}{a.owner ? ` · ${a.owner}` : ''}</option>)}
+            {options.map((a) => <option key={a.name} value={a.name}>{cardTitle(ledger, a)}{a.owner ? ` · ${a.owner}` : ''}</option>)}
           </select>
         </label>
-        {acct.copyOf && !target && (
-          <p className="tiny muted">{feedLabel(ledger, acct)}. It’s skipped so nothing counts twice, and takes over if the other one stops.</p>
-        )}
         <p className="tiny muted">
-          Checking and savings accounts are off by default, so paychecks and transfers don’t count as spending.
-          Turning an account on picks up its transactions from the next daily import (the last 10 days).
+          {acct.copyOf && !target
+            ? 'This card is connected twice at SimpleFIN. This connection is skipped so nothing counts twice, and takes over if the other one stops.'
+            : 'Checking and savings accounts are off by default, so paychecks and transfers don’t count as spending. Turning an account on picks up its transactions from the next daily import (the last 10 days).'}
         </p>
         <button className="btn primary block" onClick={save}>Save</button>
       </div>

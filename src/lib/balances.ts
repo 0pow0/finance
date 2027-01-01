@@ -1,6 +1,7 @@
 // What you owe on each card, and whether it matches what the bank reports (like Beancount's
 // `balance` check). A mismatch means a transaction is missing, duplicated, or has a wrong amount.
 
+import { fromBank, isPendingTxn } from './bankview';
 import { addDays, todayISO } from './dates';
 import { on, waiting } from './doubles';
 import {
@@ -71,6 +72,26 @@ export function cardBalances(ledger: Ledger): CardBalance[] {
     })
     // Only cards that have something to show: a balance owed or a bank-reported balance.
     .filter((c) => c.owed !== 0 || c.bank);
+}
+
+export interface Alike {
+  count: number;
+  /** The card matches the bank with all of them, so each one is a purchase of its own. */
+  real: boolean;
+}
+
+/** Bank purchases that look exactly alike (store, day, card, amount), by id. A list says so, or they look like a mistake. */
+export function lookAlikes(ledger: Ledger, balances: CardBalance[]): Map<string, Alike> {
+  const groups = new Map<string, { card: string; ids: string[] }>();
+  for (const t of ledger.transactions) {
+    const paid = t.postings.find((p) => isCard(p.account));
+    if (!paid || !fromBank(t) || isPendingTxn(t)) continue;
+    const key = JSON.stringify([t.date, t.payee, paid.account, paid.amount]);
+    groups.set(key, { card: paid.account, ids: [...(groups.get(key)?.ids ?? []), t.id] });
+  }
+  const real = new Map(balances.flatMap((c): [string, boolean][] => c.bank ? [[c.account.name, c.bank.status !== 'mismatch']] : []));
+  return new Map([...groups.values()].filter((g) => g.ids.length > 1 && real.has(g.card))
+    .flatMap((g) => g.ids.map((id): [string, Alike] => [id, { count: g.ids.length, real: real.get(g.card)! }])));
 }
 
 /** Set what was owed on a card before its first entry here, in ledger sign. */

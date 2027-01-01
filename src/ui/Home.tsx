@@ -1,17 +1,16 @@
-import { useMemo, useState } from 'react';
-import { cardBalances, type CardBalance } from '../lib/balances';
-import { bankView, handEntered, isPendingTxn, pendingSpent } from '../lib/bankview';
-import { cardTitle } from '../lib/cards';
-import { allPending } from '../lib/importer';
-import { budgetReport, categorySpending, entryFor, spendingByPerson, type BudgetRow } from '../lib/budget';
+import { useMemo, useState, type ReactNode } from 'react';
+import { cardBalances, lookAlikes, type Alike, type CardBalance } from '../lib/balances';
+import { bankView, fromBank, handEntered, isPendingTxn, livePending, pendingSpent } from '../lib/bankview';
+import { cardAndOwner, cardInfo, cardTitle, countedOnce, groupByOwner } from '../lib/cards';
+import { budgetReport, categoryEntries, categorySpending, entryFor, spendingByPerson, type BudgetRow } from '../lib/budget';
 import { addMonths, monthLabel, monthOf, todayISO } from '../lib/dates';
 import {
-  SHARED, accountLabel, isCard, ownerMap, setBudget, sortedTransactions, txnOwner, txnSides,
+  SHARED, accountLabel, isAccountUsed, isCard, isCategory, setBudget, sortedTransactions, txnSides, updateAccount,
   type BudgetMode, type Ledger, type Transaction,
 } from '../lib/ledger';
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
 import { CardCheck } from './CardCheck';
-import { Icon, Sheet, categories, shortDate } from './common';
+import { AlikeNote, Icon, Sheet, categories, shortDate } from './common';
 import { Questions } from './Questions';
 
 export function Home({ ledger, month, setMonth, onChange, later, setLater, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
@@ -32,6 +31,7 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
   const [viewing, setViewing] = useState<string | null>(null);
   const [viewingCard, setViewingCard] = useState<string | null>(null);
   const balances = useMemo(() => cardBalances(ledger), [ledger]);
+  const alikes = useMemo(() => lookAlikes(ledger, balances), [ledger, balances]);
   const view = useMemo(() => bankView(ledger), [ledger]);
   const report = useMemo(() => budgetReport(view, month), [view, month]);
   const byPerson = useMemo(() => spendingByPerson(view, month), [view, month]);
@@ -41,6 +41,7 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
   const hasShared = ledger.accounts.some((a) => isCard(a.name) && a.owner === SHARED);
   const views = [...people, ...(hasShared ? [SHARED] : [])];
   const current = person && views.includes(person) ? person : null;
+  const shown = current ? balances.filter((c) => c.account.owner === current) : balances;
   const [editing, setEditing] = useState<{ account?: string } | null>(null);
   const thisMonth = monthOf(todayISO());
   const left = report.totalAvailable - report.rows
@@ -65,8 +66,9 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
       )}
 
       <Questions ledger={ledger} balances={balances} later={later} setLater={setLater} onChange={onChange} onCheck={setViewingCard} />
+      <OldData ledger={ledger} balances={shown} person={current} />
 
-      {reviewCount > 0 && (
+      {reviewCount > 0 && !current && (
         <button className="card spread" onClick={onReview}>
           <span><strong>{reviewCount}</strong> new transaction{reviewCount === 1 ? '' : 's'} to review</span>
           <span className="badge review">Review</span>
@@ -74,7 +76,9 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
       )}
 
       {current ? <PersonView ledger={view} month={month} person={current} total={byPerson.get(current) ?? 0}
-        familyTotal={report.totalSpent} onPick={setViewing} /> : (<>
+        familyTotal={report.totalSpent} onPick={setViewing}
+        check={<CheckLine ledger={ledger} cards={shown} />}
+        cards={<CardsSection ledger={ledger} balances={shown} person={current} onPick={setViewingCard} />} /> : (<>
       <div className="card stack">
         <div className="spread">
           <div>
@@ -85,17 +89,16 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
           </div>
           {report.rows.length > 0 && (
             <div className="right">
-              <p className="muted small">Left in budgets</p>
-              <p className={`mid-number ${left < 0 ? 'bad' : ''}`}>{formatUSD(left)}</p>
+              <p className="muted small">{left < 0 ? 'Over budget' : 'Left in budgets'}</p>
+              <p className={`mid-number ${left < 0 ? 'bad' : ''}`}>{formatUSD(Math.abs(left))}</p>
             </div>
           )}
         </div>
+        <CheckLine ledger={ledger} cards={shown} />
       </div>
 
       <ByPerson ledger={ledger} byPerson={byPerson} views={views} total={report.totalSpent}
         onPick={setPerson} onOpenSettings={onOpenSettings} />
-
-      <CardsSection ledger={ledger} balances={balances} onPick={setViewingCard} />
 
       <div className="section-head">
         <h3>Budgets</h3>
@@ -125,17 +128,20 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
         </>
       )}
 
+      <CardsSection ledger={ledger} balances={balances} onPick={setViewingCard} />
+
       </>)}
 
       {viewingCard && balances.find((b) => b.account.name === viewingCard) && (
-        <CardBalanceSheet ledger={ledger} card={balances.find((b) => b.account.name === viewingCard)!}
+        <CardBalanceSheet ledger={ledger} alikes={alikes} card={balances.find((b) => b.account.name === viewingCard)!}
           onClose={() => setViewingCard(null)}
           onOpenTxn={(t) => { setViewingCard(null); onOpenTxn(t); }}
           onChange={onChange} />
       )}
 
       {viewing && (
-        <CategorySheet ledger={view} account={viewing} month={month} person={current}
+        <CategorySheet ledger={view} alikes={alikes} account={viewing} month={month} person={current}
+          budgeted={!current && report.rows.some((r) => r.account === viewing)}
           onClose={() => setViewing(null)}
           onOpenTxn={(t) => { setViewing(null); onOpenTxn(t); }}
           onEditBudget={() => { setEditing({ account: viewing }); setViewing(null); }} />
@@ -251,7 +257,7 @@ function ByPerson({ ledger, byPerson, views, total, onPick, onOpenSettings }: {
     );
   }
   const unassigned = byPerson.get('') ?? 0;
-  const cardsWithoutOwner = ledger.accounts.filter((a) => isCard(a.name) && !a.closed && !a.owner).length;
+  const cardsWithoutOwner = ledger.accounts.filter((a) => isCard(a.name) && !a.closed && !a.deleted && !a.owner && isAccountUsed(ledger, a.name)).length;
   return (
     <>
       <h3>By person</h3>
@@ -273,11 +279,13 @@ function ByPerson({ ledger, byPerson, views, total, onPick, onOpenSettings }: {
         })}
         {(unassigned !== 0 || cardsWithoutOwner > 0) && (
           <button className="row" onClick={onOpenSettings}>
-            <span className="grow small muted">
-              {unassigned !== 0 ? `${formatUSD(unassigned)} on cards without an owner. ` : ''}
-              {cardsWithoutOwner > 0 ? `${cardsWithoutOwner} card${cardsWithoutOwner === 1 ? '' : 's'} need an owner.` : ''}
-            </span>
-            <span className="badge">Assign</span>
+            <div className="grow">
+              <div className="title">No owner yet</div>
+              {cardsWithoutOwner > 0 && (
+                <div className="tiny muted">{cardsWithoutOwner === 1 ? '1 card needs an owner' : `${cardsWithoutOwner} cards need an owner`}</div>
+              )}
+            </div>
+            <span className="amt">{formatUSD(unassigned)}</span>
           </button>
         )}
       </div>
@@ -285,17 +293,20 @@ function ByPerson({ ledger, byPerson, views, total, onPick, onOpenSettings }: {
   );
 }
 
-function PersonView({ ledger, month, person, total, familyTotal, onPick }: {
+function PersonView({ ledger, month, person, total, familyTotal, check, cards, onPick }: {
   ledger: Ledger;
   month: string;
   person: string;
   total: number;
   familyTotal: number;
+  /** Whether their cards match the bank, and the cards with what they owe. */
+  check: ReactNode;
+  cards: ReactNode;
   onPick: (account: string) => void;
 }) {
   const cats = categorySpending(ledger, month, person);
   const max = Math.max(1, ...cats.map((c) => c.spent));
-  const cardNames = ledger.accounts.filter((a) => isCard(a.name) && a.owner === person && !a.closed && !a.deleted).map((a) => cardTitle(ledger, a));
+  const hasCards = ledger.accounts.some((a) => isCard(a.name) && a.owner === person && !a.closed && !a.deleted);
   return (
     <>
       <div className="card stack">
@@ -312,7 +323,7 @@ function PersonView({ ledger, month, person, total, familyTotal, onPick }: {
             </div>
           )}
         </div>
-        <p className="tiny muted">{cardNames.length ? `Cards: ${cardNames.join(', ')}` : 'No cards assigned yet (Settings → Cards).'}</p>
+        {hasCards ? check : <p className="tiny muted">No cards assigned yet (Settings → Cards).</p>}
       </div>
       <h3>By category</h3>
       {cats.length === 0 ? (
@@ -333,31 +344,29 @@ function PersonView({ ledger, month, person, total, familyTotal, onPick }: {
         </div>
       )}
       <p className="tiny muted">Budgets are for the whole family. Switch to Family to see them.</p>
+      {cards}
     </>
   );
 }
 
 /** The transactions behind one category's total for the month (and person, if one is selected). */
-function CategorySheet({ ledger, account, month, person, onClose, onOpenTxn, onEditBudget }: {
+function CategorySheet({ ledger, alikes, account, month, person, budgeted, onClose, onOpenTxn, onEditBudget }: {
   ledger: Ledger;
   account: string;
   month: string;
   person: string | null;
+  alikes: Map<string, Alike>;
+  /** The total of a budget has its subcategories in it. */
+  budgeted: boolean;
   onClose: () => void;
   onOpenTxn: (t: Transaction) => void;
   onEditBudget: () => void;
 }) {
-  const owners = ownerMap(ledger);
-  const inCategory = (a: string) => a === account || a.startsWith(account + ':');
-  const rows = sortedTransactions(ledger)
-    .filter((t) => t.date.startsWith(month) && (!person || txnOwner(ledger, t, owners) === person))
-    .map((t) => ({ t, amount: t.postings.filter((p) => inCategory(p.account)).reduce((s, p) => s + p.amount, 0) }))
-    .filter((r) => r.amount !== 0);
+  const rows = categoryEntries(ledger, account, month, { person: person ?? undefined, sub: budgeted });
   const total = rows.reduce((s, r) => s + r.amount, 0);
-  const hasBudget = ledger.budgets.some((b) => b.account === account);
 
   return (
-    <Sheet title={accountLabel(ledger, account)} onClose={onClose}>
+    <Sheet title={accountLabel(ledger, account)} onClose={onClose} viewOnly>
       <div className="stack">
         <div className="spread">
           <span className="muted small">{monthLabel(month)}{person ? ` · ${person}` : ''}</span>
@@ -376,10 +385,10 @@ function CategorySheet({ ledger, account, month, person, onClose, onOpenTxn, onE
                     <div className="title">
                       {t.flag === '!' && <span className="new-dot on inline" aria-label="Needs review" />}{t.payee || t.narration || '(no payee)'}
                     </div>
-                    <div className="tiny muted title">
-                      {shortDate(t.date)}
-                      {isPendingTxn(t) ? ' · Pending' : ''}{card ? ` · ${card.label}` : ''}{card?.owner && !person ? ` · ${card.owner}` : ''}
+                    <div className="tiny muted">
+                      {[shortDate(t.date), isPendingTxn(t) && 'Pending', card && cardAndOwner(ledger, card, !person)].filter(Boolean).join(' · ')}
                     </div>
+                    <AlikeNote alike={alikes.get(t.id)} />
                   </div>
                   <span className={`amt ${amount < 0 ? 'good' : ''}`}>{amount < 0 ? `+${formatUSD(-amount)}` : formatUSD(amount)}</span>
                 </button>
@@ -388,7 +397,7 @@ function CategorySheet({ ledger, account, month, person, onClose, onOpenTxn, onE
           </div>
         )}
         {!person && (
-          <button className="btn block" onClick={onEditBudget}>{hasBudget ? 'Edit budget' : 'Set a monthly budget'}</button>
+          <button className="btn block" onClick={onEditBudget}>{budgeted ? 'Edit budget' : 'Set a monthly budget'}</button>
         )}
       </div>
     </Sheet>
@@ -417,89 +426,158 @@ function statusLine(c: CardBalance): { text: string; cls: string } {
   return { text: `⚠ Off by ${formatUSD(Math.abs(c.bank.difference))}`, cls: 'bad' };
 }
 
-function CardsSection({ ledger, balances, onPick }: { ledger: Ledger; balances: CardBalance[]; onPick: (account: string) => void }) {
+/** SimpleFIN normally gets new bank data about once a day; past this many hours the connection needs attention. */
+const OLD_HOURS = 30;
+
+/** Cards that have a balance from the bank, the oldest data first. */
+function byAge(ledger: Ledger, cards: CardBalance[]): Array<{ card: CardBalance; old: boolean; at: string }> {
+  const today = todayISO();
+  return cards
+    .flatMap((card) => {
+      const b = ledger.bankBalances?.[card.account.name];
+      return b ? [{ card, hours: hoursOld(b, today), at: refreshedText(b) }] : [];
+    })
+    .sort((a, b) => b.hours - a.hours)
+    .map(({ card, hours, at }) => ({ card, old: hours >= OLD_HOURS, at }));
+}
+
+function OldData({ ledger, balances, person }: { ledger: Ledger; balances: CardBalance[]; person: string | null }) {
+  const withBank = byAge(ledger, balances);
+  const old = withBank.filter((c) => c.old);
+  if (!old.length) return null;
+  const named = (c: CardBalance) => `${cardTitle(ledger, c.account)}${!person && c.account.owner ? ` (${c.account.owner})` : ''}`;
+  return (
+    <div className="card warn-card stack">
+      <strong>Bank data hasn’t updated since {old[0].at}</strong>
+      <span className="small">
+        SimpleFIN stopped getting new data for {old.length === withBank.length && old.length > 1 ? 'these cards' : old.map((c) => named(c.card)).join(', ')}.
+        Open SimpleFIN Bridge, sign in to the bank again (or reconnect it), and new transactions will arrive with the next import.
+      </span>
+    </div>
+  );
+}
+
+/** Whether the numbers can be trusted: how the cards compare with the bank, in one line. */
+function CheckLine({ ledger, cards }: { ledger: Ledger; cards: CardBalance[] }) {
+  if (!cards.length) return null;
+  const count = (n: number) => `${n} card${n === 1 ? '' : 's'}`;
+  const checked = cards.filter((c) => c.bank).length;
+  const off = cards.filter((c) => c.bank?.status === 'mismatch').length;
+  const at = byAge(ledger, cards).find((c) => !c.old)?.at;
+  const [cls, text] = !checked ? ['muted', 'Not checked yet. Balances arrive with the next bank import.']
+    : off ? ['bad', cards.length === 1 ? '⚠ The card doesn’t match the bank' : `⚠ ${off} of ${count(cards.length)} ${off === 1 ? 'doesn’t' : 'don’t'} match the bank`]
+    : checked < cards.length ? ['good', `✓ ${count(checked)} match${checked === 1 ? 'es' : ''} the bank, ${cards.length - checked} can’t be checked`]
+    : ['good', checked === 1 ? '✓ The card matches the bank' : `✓ All ${count(checked)} match the bank`];
+  return <p className="tiny"><span className={cls}>{text}</span>{at && <span className="muted"> · {at}</span>}</p>;
+}
+
+function CardsSection({ ledger, balances, person, onPick }: {
+  ledger: Ledger;
+  balances: CardBalance[];
+  /** Set when these are one person's cards. */
+  person?: string;
+  onPick: (account: string) => void;
+}) {
   if (!balances.length) return null;
   const pendingByCard: Record<string, number> = {};
-  for (const p of allPending(ledger)) pendingByCard[p.card] = (pendingByCard[p.card] ?? 0) + p.amount;
-  const total = balances.reduce((s, c) => s + c.owed, 0);
-  // SimpleFIN normally gets new bank data about once a day; past 30 hours the connection needs attention.
-  const today = todayISO();
-  const latest = (name: string) => ledger.bankBalances?.[name];
-  const stale = balances.filter((c) => latest(c.account.name) && hoursOld(latest(c.account.name)!, today) >= 30);
-  const oldest = stale.map((c) => latest(c.account.name)!).sort((a, b) => hoursOld(b, today) - hoursOld(a, today))[0];
+  for (const p of livePending(ledger)) pendingByCard[p.card] = (pendingByCard[p.card] ?? 0) + p.amount;
+  const stale = byAge(ledger, balances).filter((c) => c.old).map((c) => c.card);
+  const groups = groupByOwner(ledger, balances, (c) => c.account.owner);
+  const heads = !person && groups.some((g) => g.owner);
+  const sum = (list: CardBalance[]) => formatUSD(list.reduce((s, c) => s + c.owed, 0));
   return (
     <>
-      {stale.length > 0 && (
-        <div className="card warn-card stack">
-          <strong>Bank data hasn’t updated since {refreshedText(oldest)}</strong>
-          <span className="small">
-            SimpleFIN stopped getting new data for {stale.length === balances.filter((c) => c.bank).length ? 'your cards' : stale.map((c) => c.account.label).join(', ')}.
-            Open SimpleFIN Bridge, sign in to the bank again (or reconnect it), and new transactions will arrive with the next import.
-          </span>
-        </div>
-      )}
       <div className="section-head">
         <h3>Cards</h3>
-        <span className="small muted">You owe {formatUSD(total)}</span>
+        <span className="small muted">{person && person !== SHARED ? `${person} owes` : 'You owe'} {sum(balances)}</span>
       </div>
-      <div className="list">
-        {balances.map((c) => {
-          const st = statusLine(c);
-          return (
-            <button className="row" key={c.account.name} onClick={() => onPick(c.account.name)}>
-              <div className="grow">
-                <div className="title">{c.account.label}{c.account.owner ? <span className="tiny muted"> · {c.account.owner}</span> : null}</div>
-                <div className={`tiny ${st.cls}`}>{st.text}</div>
-                <div className="tiny muted">
-                  {latest(c.account.name) ? `Bank updated ${refreshedText(latest(c.account.name)!)}` : ''}
-                  {pendingByCard[c.account.name] ? `${c.bank ? ' · ' : ''}${formatUSD(pendingByCard[c.account.name])} pending` : ''}
-                </div>
-              </div>
-              <span className="amt">{formatUSD(c.owed)}</span>
-            </button>
-          );
-        })}
-      </div>
+      {groups.map((g) => (
+        <div key={g.owner ?? ''}>
+          {heads && <div className="day-head"><span>{g.owner ?? 'No owner yet'}</span><span>{sum(g.items)}</span></div>}
+          <div className="list">
+            {g.items.map((c) => {
+              const st = statusLine(c);
+              const info = cardInfo(ledger, c.account.name);
+              const pending = c.bank?.status === 'pending' ? 0 : pendingByCard[c.account.name] ?? 0;
+              const facts = [
+                info.login && (!c.account.owner || !info.connected) ? `From ${info.login}${info.connected ? '' : ', no longer connected'}` : '',
+                stale.includes(c) ? `Bank data from ${refreshedText(ledger.bankBalances![c.account.name])}` : '',
+              ].filter(Boolean);
+              return (
+                <button className="row" key={c.account.name} onClick={() => onPick(c.account.name)}>
+                  <div className="grow">
+                    <div className="title full">{cardTitle(ledger, c.account)}</div>
+                    <div className={`tiny ${st.cls}`}>{st.text}{pending ? <span className="muted"> · {formatUSD(pending)} pending</span> : null}</div>
+                    {facts.length > 0 && <div className="tiny muted">{facts.join(' · ')}</div>}
+                  </div>
+                  <span className="amt">{formatUSD(c.owed)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </>
   );
 }
 
-function CardBalanceSheet({ ledger, card, onClose, onOpenTxn, onChange }: {
+function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }: {
   ledger: Ledger;
+  alikes: Map<string, Alike>;
   card: CardBalance;
   onClose: () => void;
   onOpenTxn: (t: Transaction) => void;
   onChange: (l: Ledger) => void;
 }) {
-  const recent = sortedTransactions(ledger).filter((t) => t.postings.some((p) => p.account === card.account.name)).slice(0, 15);
+  const [limit, setLimit] = useState(15);
+  const { name, owner } = card.account;
+  const mine = sortedTransactions(ledger).filter((t) => t.postings.some((p) => p.account === name));
   const b = card.bank;
   const asOf = b ? shortDate(b.asOf) : '';
+  const info = cardInfo(ledger, name);
+  const twice = countedOnce(ledger, name);
+  const pending = livePending(ledger).filter((p) => p.card === name);
+  const people = ledger.people ?? [];
   return (
-    <Sheet title={card.account.label} onClose={onClose}>
+    <Sheet title={cardTitle(ledger, card.account)} onClose={onClose} viewOnly>
       <div className="stack">
         <div className="card stack">
-          <div className="spread"><span className="muted small">You owe (this app)</span><span className="amt"><strong>{formatUSD(card.owed)}</strong></span></div>
-          {b ? (
+          <div className="spread"><span>{card.owed < 0 ? 'In credit' : owner && owner !== SHARED ? `${owner} owes` : 'You owe'}</span><span className="amt"><strong>{formatUSD(Math.abs(card.owed))}</strong></span></div>
+          {b?.status !== 'mismatch' && <p className={`small ${statusLine(card).cls}`}>{b?.status === 'match' ? `✓ Matches the bank on ${asOf}` : statusLine(card).text}</p>}
+          {b && b.status !== 'match' && (
             <>
-              <div className="spread"><span className="muted small">Bank data as of</span><span className="small">{asOf}</span></div>
-              <div className="spread"><span className="muted small">This app on {asOf}</span><span className="amt">{formatUSD(b.ledgerOwed)}</span></div>
               <div className="spread"><span className="muted small">Bank says on {asOf}</span><span className="amt">{formatUSD(b.owed)}</span></div>
+              {b.ledgerOwed !== card.owed && <div className="spread"><span className="muted small">This app on {asOf}</span><span className="amt">{formatUSD(b.ledgerOwed)}</span></div>}
               {b.pending !== 0 && <div className="spread"><span className="muted small">Pending at the bank</span><span className="amt">{formatUSD(b.pending)}</span></div>}
-              <div className="spread"><span className="small">Check</span><span className={`small ${statusLine(card).cls}`}>{statusLine(card).text}</span></div>
             </>
-          ) : (
-            <p className="tiny muted">The bank’s balance arrives with the next daily import.</p>
           )}
+          {b?.status === 'pending' && (
+            <p className="tiny muted">The bank includes charges that haven’t posted yet. They’ll be imported once they post, and the check will pass.</p>
+          )}
+          {!b && <p className="tiny muted">The bank’s balance arrives with the next daily import.</p>}
+          {info.login && <p className="tiny muted">From {info.login}{info.connected ? '' : ', no longer connected'}</p>}
+          {twice > 0 && <p className="tiny muted">{twice === 1 ? '1 purchase came in twice and is counted once.' : `${twice} purchases came in twice and are counted once.`}</p>}
         </div>
+
         <CardCheck ledger={ledger} card={card} onChange={onChange} />
-        {b?.status === 'pending' && (
-          <p className="small muted">The bank includes charges that haven’t posted yet. They’ll be imported once they post, and the check will pass.</p>
+
+        {people.length > 0 && (
+          <div>
+            <h3>Whose card</h3>
+            <div className="chips">
+              {[...people, SHARED].map((p) => (
+                <button key={p} className={`chip ${owner === p ? 'on' : ''}`} aria-pressed={owner === p}
+                  onClick={() => owner !== p && onChange(updateAccount(ledger, name, { owner: p }))}>{p}</button>
+              ))}
+            </div>
+          </div>
         )}
-        {(ledger.pendingCharges?.[card.account.name]?.items.length ?? 0) > 0 && (
-          <>
+
+        {pending.length > 0 && (
+          <div>
             <h3>Pending · not posted yet</h3>
             <div className="list">
-              {ledger.pendingCharges![card.account.name].items.map((p) => (
+              {pending.map((p) => (
                 <div className="row" key={p.id}>
                   <div className="grow">
                     <div className="title">{p.payee}</div>
@@ -509,22 +587,29 @@ function CardBalanceSheet({ ledger, card, onClose, onOpenTxn, onChange }: {
                 </div>
               ))}
             </div>
-          </>
+          </div>
         )}
-        <h3>Recent on this card</h3>
-        <div className="list">
-          {recent.map((t) => {
-            const amt = -t.postings.filter((p) => p.account === card.account.name).reduce((s, p) => s + p.amount, 0);
-            return (
-              <button className="row" key={t.id} onClick={() => onOpenTxn(t)}>
-                <div className="grow">
-                  <div className="title">{t.payee || t.narration}</div>
-                  <div className="tiny muted">{shortDate(t.date)}</div>
-                </div>
-                <span className={`amt ${amt < 0 ? 'good' : ''}`}>{amt < 0 ? `−${formatUSD(-amt)}` : formatUSD(amt)}</span>
-              </button>
-            );
-          })}
+
+        <div>
+          <h3>Recent on this card</h3>
+          <div className="list">
+            {mine.slice(0, limit).map((t) => {
+              const amt = -t.postings.filter((p) => p.account === name).reduce((s, p) => s + p.amount, 0);
+              return (
+                <button className="row" key={t.id} onClick={() => onOpenTxn(t)}>
+                  <div className="grow">
+                    <div className="title">{t.payee || t.narration}</div>
+                    <div className="tiny muted">{shortDate(t.date)}{!fromBank(t) && t.postings.some((p) => isCategory(p.account)) ? ' · Added by hand' : ''}</div>
+                    <AlikeNote alike={alikes.get(t.id)} />
+                  </div>
+                  <span className={`amt ${amt < 0 ? 'good' : ''}`}>{amt < 0 ? `−${formatUSD(-amt)}` : formatUSD(amt)}</span>
+                </button>
+              );
+            })}
+            {mine.length > limit && (
+              <button className="row" onClick={() => setLimit(limit + 50)}><span className="grow small">Show more</span></button>
+            )}
+          </div>
         </div>
       </div>
     </Sheet>

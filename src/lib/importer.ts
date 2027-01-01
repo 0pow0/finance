@@ -5,7 +5,7 @@ import {
   OPENING_ACCOUNT, isCard, isCategory, newId, nowISO, toAccountComponent,
   type BankBalance, type DeletedItem, type ImportAccount, type Ledger, type PendingCharge, type Transaction,
 } from './ledger';
-import { boughtOn, differ, guessOwners, inCommon, keptApart, mergeCards, sameBankCard, sameText, shortBank, untangle } from './cards';
+import { bankName, boughtOn, differ, guessOwners, inCommon, keptApart, mergeCards, sameBankCard, sameText, shortBank, untangle } from './cards';
 import { bankIds, feedOf, itemNames, matchListed, on, waiting, type Listed } from './doubles';
 import { parseCents } from './money';
 import { FALLBACK, classify, learnHistory, payeeKey, type History } from './classify';
@@ -122,16 +122,40 @@ export function looksLikeBankAccount(acct: { name: string; org: string }): boole
   return NOT_A_CARD_RE.test(acct.name);
 }
 
+const withoutDigits = (name: string) => name.replace(/\s*\(?[.…]*\d{4}\)?\s*$/, '').trim(); // drop "(...1234)"
+
 /** A clear card name from the bank account, e.g. "Chase Sapphire Preferred", "Amex Gold Card". */
 export function cardLabel(acct: { name: string; org: string }): string {
-  const bank = shortBank(acct.org);
-  const name = acct.name.replace(/\s*\(?[.…]*\d{4}\)?\s*$/, '').trim(); // drop "(...1234)"
+  const bank = bankName(acct.org);
+  const name = withoutDigits(acct.name);
   if (!name) return bank || acct.org;
-  if (!bank || name.toLowerCase().includes(bank.toLowerCase())) return name;
-  return `${bank} ${name}`;
+  const said = bank === 'Amex' ? /american express|amex/i.test(name) : name.toLowerCase().includes(bank.toLowerCase());
+  return said ? name : `${bank} ${name}`;
+}
+
+/** What the app called a card before: the bank was often in it twice, as in "Chase Ana Chase Sapphire". */
+function oldLabel(acct: { name: string; org: string }): string {
+  const bank = shortBank(acct.org);
+  const name = withoutDigits(acct.name);
+  if (!name) return bank || acct.org;
+  return !bank || name.toLowerCase().includes(bank.toLowerCase()) ? name : `${bank} ${name}`;
 }
 
 const DEFAULT_CARD_LABELS = new Set(['Chase', 'American Express']);
+
+/** Give cards a clear name in place of one the app made up before. A name you gave stays. */
+function clearLabels(ledger: Ledger): Ledger {
+  let changed = false;
+  const accounts = ledger.accounts.map((a) => {
+    if (!isCard(a.name) || a.deleted) return a;
+    const feed = Object.values(ledger.importAccounts ?? {})
+      .find((f) => f.account === a.name && (DEFAULT_CARD_LABELS.has(a.label) || oldLabel(f) === a.label));
+    if (!feed || cardLabel(feed) === a.label) return a;
+    changed = true;
+    return { ...a, label: cardLabel(feed), updatedAt: nowISO() };
+  });
+  return changed ? { ...ledger, accounts } : ledger;
+}
 
 /** What the bank lists for an account now, without what is pending. */
 function listedFor(payload: ImportPayload, id: string): Listed[] {
@@ -159,12 +183,11 @@ function homeOf(ledger: Ledger, feed: string): string | undefined {
 function autoMap(ledger: Ledger, mapped: Set<string>, acct: { name: string; org: string }, incoming: Listed[]): { account: string; create?: string } {
   const text = `${acct.org} ${acct.name}`.toLowerCase();
   const brand = /american express|amex/.test(text) ? /amex|american express/i : /chase/.test(text) ? /chase/i : null;
-  const label = cardLabel(acct);
   // A card that no bank account goes into: one you added yourself, or one from a file the ledger was restored from.
   const [match] = ledger.accounts.filter((c) => isCard(c.name) && !c.closed && !mapped.has(c.name))
     .map((c) => ({ ...c, bought: boughtOn(ledger, c.name) }))
     .filter((c) => !differ(c.bought, incoming))
-    .map((c) => ({ ...c, named: sameText(c.label, label), shared: inCommon(c.bought, incoming).shared }))
+    .map((c) => ({ ...c, named: [cardLabel(acct), oldLabel(acct)].some((x) => sameText(c.label, x)), shared: inCommon(c.bought, incoming).shared }))
     .filter((c) => c.named || c.shared >= 3 || (brand?.test(`${c.name} ${c.label}`) && (c.shared || !c.bought.length)))
     .sort((x, y) => y.shared - x.shared || Number(y.named) - Number(x.named));
   if (match) return { account: match.name };
@@ -241,15 +264,24 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
     }
   });
 
-  // A second connection of a card is read only while the first one doesn't arrive, so nothing counts twice.
-  const fed = new Set(payload.accounts.filter((a) => !importAccounts[a.id].copyOf).map((a) => importAccounts[a.id].account));
-  for (const a of payload.accounts) {
-    const copy = importAccounts[a.id];
-    if (!copy.copyOf) continue;
-    const free = !fed.has(copy.copyOf) && accounts.some((x) => x.name === copy.copyOf && !x.deleted);
-    const account = free ? copy.copyOf : null;
-    if (account) fed.add(account);
-    if (copy.account !== account) importAccounts[a.id] = { ...copy, account, updatedAt: now };
+  // Of a card's connections only the one with the newest data from the bank is read, so nothing counts twice. A bank
+  // login that needs attention stays listed, with its old data. Same rule as scriptable/budget.js.
+  const refreshed = (a: ImportPayload['accounts'][number]) => a.balanceDate || Date.parse(payload.fetchedAt) / 1000;
+  for (const card of new Set(payload.accounts.map((a) => importAccounts[a.id].copyOf).filter((c): c is string => !!c))) {
+    const its = payload.accounts.filter((a) => [importAccounts[a.id].account, importAccounts[a.id].copyOf].includes(card));
+    const mains = its.filter((a) => !importAccounts[a.id].copyOf);
+    const isRead = (a: { id: string }) => Number(importAccounts[a.id].account === card);
+    const [best] = [...its].sort((x, y) => refreshed(y) - refreshed(x) || isRead(y) - isRead(x));
+    const open = accounts.some((x) => x.name === card && !x.deleted);
+    for (const a of its) {
+      const { copyOf, ...it } = importAccounts[a.id];
+      if (!copyOf && !open) continue;
+      // Two bank accounts that you put on one card yourself are both read.
+      const read = open && (mains.length > 1 ? !copyOf : a === best);
+      const main = read && mains.length > 0;
+      if (it.account === (read ? card : null) && !copyOf === main) continue;
+      importAccounts[a.id] = { ...it, account: read ? card : null, ...(main ? {} : { copyOf: card }), updatedAt: now };
+    }
   }
 
   // Purchases that are on a card already under another id: the card was connected again, or the bank renumbered them.
@@ -417,15 +449,6 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
     allTxns.push(opening);
   }
 
-  // Give cards still called just "Chase" / "American Express" the bank account's name.
-  for (const a of payload.accounts) {
-    const target = importAccounts[a.id]?.account;
-    const card = target && accounts.find((x) => x.name === target);
-    if (card && DEFAULT_CARD_LABELS.has(card.label)) {
-      accounts = accounts.map((x) => (x.name === target ? { ...x, label: cardLabel(a), updatedAt: now } : x));
-    }
-  }
-
   // Make sure every account used exists and opens on or before its first use.
   for (const t of added) {
     for (const p of t.postings) {
@@ -447,7 +470,7 @@ export function applyImport(ledger: Ledger, payload: ImportPayload): { ledger: L
   const repaired = repairRelinks(result);
   const removed = result.transactions.length - repaired.ledger.transactions.length;
   return {
-    ledger: guessOwners(repaired.ledger),
+    ledger: clearLabels(guessOwners(repaired.ledger)),
     added: Math.max(0, added.filter((t) => !t.externalId?.startsWith('opening:')).length - removed),
   };
 }
@@ -574,6 +597,9 @@ function recategorized(ledger: Ledger, now: string, history: History): Transacti
     return { ...t, postings: t.postings.map((p, j) => (j === i ? { ...p, account: guess } : p)), updatedAt: now };
   });
 }
+
+/** Put the latest rules for categories and card names to work on what's already here (e.g. right after an update). */
+export const tidy = (ledger: Ledger): Ledger => clearLabels(recategorize(ledger));
 
 /** Recategorize now, without waiting for the next import. */
 export function recategorize(ledger: Ledger): Ledger {

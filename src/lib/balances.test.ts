@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adjustToBank, cardBalances } from './balances';
+import { adjustToBank, cardBalances, lookAlikes } from './balances';
 import { fromBeancount, toBeancount } from './beancount';
 import { applyImport, type ImportPayload } from './importer';
 import { deleteTransaction, newLedger } from './ledger';
@@ -72,6 +72,24 @@ describe('card balances', () => {
     expect(text).toContain('2026-10-07 balance Liabilities:CreditCard:Chase  -1100.00 USD');
     expect(fromBeancount(text).bankBalances![CHASE]).toMatchObject({ amount: -110000, asOf: '2026-10-06' });
     if (hasBeanCheck) expect(beanCheck(text)).toEqual([]);
+  });
+});
+
+describe('two purchases that look exactly alike', () => {
+  const coffee = (id: string) => ({ id, account: 'c1', posted: unix('2026-10-09'), amount: '-6.75', description: 'BLUE BOTTLE COFFEE' });
+  const first = settleBooks(applyImport(newLedger('2026-10-01'), payload('2026-10-03T18:00:00Z', '-40.00', [t1])).ledger);
+  const next = (balance: string) => settleBooks(applyImport(first, payload('2026-10-10T18:00:00Z', balance, [t1, coffee('x'), coffee('y')])).ledger);
+  const alike = (l: ReturnType<typeof next>) => [...lookAlikes(l, cardBalances(l))].map(([id, a]) => [l.transactions.find((t) => t.id === id)!.externalId, a]);
+
+  it('are real when the card matches the bank, and look like a mistake when it does not', () => {
+    expect(alike(next('-53.50'))).toEqual([['simplefin:c1:x', { count: 2, real: true }], ['simplefin:c1:y', { count: 2, real: true }]]);
+    expect(alike(next('-60.00')).map(([, a]) => a)).toEqual([{ count: 2, real: false }, { count: 2, real: false }]);
+  });
+
+  it('are left alone on a card the bank gives no balance for', () => {
+    const file = payload('2026-10-10T18:00:00Z', '0.00', [t1, coffee('x'), coffee('y')]);
+    const bare = { ...file, accounts: [{ id: 'c1', name: 'Sapphire', org: 'Chase', currency: 'USD' }] };
+    expect(alike(settleBooks(applyImport(newLedger('2026-10-01'), bare).ledger))).toEqual([]);
   });
 });
 

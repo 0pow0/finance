@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyImport, cleanPayee, guessCategory, removeUnreviewedImports, repairRelinks, type ImportPayload } from './importer';
+import { applyImport, cleanPayee, guessCategory, removeUnreviewedImports, repairRelinks, tidy, type ImportPayload } from './importer';
 import { cardBalances } from './balances';
 import { approveTransactions, deleteTransaction, newLedger, simpleTxn, updateAccount, upsertTransaction } from './ledger';
 
@@ -264,6 +264,12 @@ describe('card names', () => {
     expect(cardLabel({ name: 'Sapphire Preferred', org: 'Chase Bank' })).toBe('Chase Sapphire Preferred');
     expect(cardLabel({ name: 'Gold Card', org: 'American Express' })).toBe('Amex Gold Card');
     expect(cardLabel({ name: 'CHASE FREEDOM (...4321)', org: 'Chase' })).toBe('CHASE FREEDOM');
+    // The bank is in it once, and the rest of the login's name isn't.
+    expect(cardLabel({ name: 'Chase Sapphire Reserve (1234)', org: 'Chase Bank Ana' })).toBe('Chase Sapphire Reserve');
+    expect(cardLabel({ name: 'Sapphire Reserve', org: 'Chase Bank Ana' })).toBe('Chase Sapphire Reserve');
+    expect(cardLabel({ name: 'American Express Gold Card (1009)', org: 'American Express' })).toBe('American Express Gold Card');
+    expect(cardLabel({ name: 'Costco Anywhere Visa Card by Citi', org: 'Citibank' })).toBe('Costco Anywhere Visa Card by Citi');
+    expect(cardLabel({ name: 'Platinum Visa', org: 'First Tech Credit Union' })).toBe('First Tech Credit Union Platinum Visa');
     const { ledger } = applyImport(newLedger('2026-10-01'), payload([], [
       { id: 'x', name: 'Sapphire Preferred', org: 'Chase Bank', currency: 'USD' },
       { id: 'y', name: 'Gold Card', org: 'American Express', currency: 'USD' },
@@ -271,5 +277,21 @@ describe('card names', () => {
     const label = (n: string) => ledger.accounts.find((a) => a.name === n)!.label;
     expect(label('Liabilities:CreditCard:Chase')).toBe('Chase Sapphire Preferred');
     expect(label('Liabilities:CreditCard:Amex')).toBe('Amex Gold Card');
+  });
+
+  it('clears up names the app made before, and keeps the ones you gave', () => {
+    const acct = [
+      { id: 'x', name: 'Chase Sapphire Reserve (1234)', org: 'Chase Bank Ana', currency: 'USD' },
+      { id: 'y', name: 'Freedom', org: 'Chase Bank Ana', currency: 'USD' },
+    ];
+    let { ledger } = applyImport(newLedger('2026-10-01'), payload([], acct));
+    const card = (id: string) => ledger.importAccounts![id].account!;
+    const label = (id: string) => ledger.accounts.find((a) => a.name === card(id))!.label;
+    ledger = updateAccount(ledger, card('x'), { label: 'Chase Ana Chase Sapphire Reserve' });
+    ledger = updateAccount(ledger, card('y'), { label: 'My everyday card' });
+    expect(tidy(ledger)).not.toBe(ledger);
+    ledger = applyImport(ledger, payload([], acct)).ledger;
+    expect([label('x'), label('y')]).toEqual(['Chase Sapphire Reserve', 'My everyday card']);
+    expect(tidy(ledger)).toBe(ledger);
   });
 });

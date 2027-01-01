@@ -13,6 +13,14 @@ function feedStart(ledger: Ledger): string | undefined {
   return ledger.transactions.filter(fromBank).map((t) => t.date).sort()[0];
 }
 
+/** Pending charges on the cards that still arrive. On any other card the last ones would stay forever. */
+export function livePending(ledger: Ledger): ReturnType<typeof allPending> {
+  const current = ledger.lastImportAccounts;
+  const fed = new Set(Object.entries(ledger.importAccounts ?? {})
+    .filter(([id]) => !current || current.includes(id)).map(([, a]) => a.account));
+  return allPending(ledger).filter((p) => fed.has(p.card));
+}
+
 /**
  * The ledger as the bank sees it, for spending and budget totals: what SimpleFIN reports, posted and
  * pending, and nothing else. Entries made by hand are left out once the bank feed has started.
@@ -20,11 +28,8 @@ function feedStart(ledger: Ledger): string | undefined {
  */
 export function bankView(ledger: Ledger): Ledger {
   const start = feedStart(ledger);
-  const current = ledger.lastImportAccounts;
-  const fed = new Set(Object.entries(ledger.importAccounts ?? {})
-    .filter(([id]) => !current || current.includes(id)).map(([, a]) => a.account));
-  const pending = allPending(ledger)
-    .filter((p) => fed.has(p.card) && !p.payment)
+  const pending = livePending(ledger)
+    .filter((p) => !p.payment)
     .map((p): Transaction => ({
       ...simpleTxn({ date: p.date, payee: p.payee, amount: p.amount, card: p.card, category: p.category, source: 'simplefin' }),
       id: PENDING + p.id,
@@ -36,6 +41,11 @@ export function bankView(ledger: Ledger): Ledger {
 }
 
 const spent = (t: Transaction) => t.postings.filter((p) => isCategory(p.account)).reduce((s, p) => s + p.amount, 0);
+
+/** What each transaction adds to the spending totals, by id. One that doesn't count isn't in it. */
+export function counted(ledger: Ledger): Map<string, Cents> {
+  return new Map(bankView(ledger).transactions.filter((t) => spent(t) !== 0).map((t) => [t.id, spent(t)]));
+}
 
 /** How much of a month's total in `view` hasn't posted yet, optionally for one person. */
 export function pendingSpent(view: Ledger, month: string, person?: string): Cents {

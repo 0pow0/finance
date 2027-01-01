@@ -125,10 +125,13 @@ export function looksLikeBankAccount(acct: { name: string; org: string }): boole
 
 const withoutDigits = (name: string) => name.replace(/\s*\(?[.…]*\d{4}\)?\s*$/, '').trim(); // drop "(...1234)"
 
+/** "CREDIT CARD" -> "Credit Card". Names that aren't all in capitals stay as they are. */
+const calm = (name: string) => (/[a-z]/.test(name) ? name : name.replace(/[A-Z]{3,}/g, (w) => w[0] + w.slice(1).toLowerCase()));
+
 /** A clear card name from the bank account, e.g. "Chase Sapphire Preferred", "Amex Gold Card". */
-export function cardLabel(acct: { name: string; org: string }): string {
+export function cardLabel(acct: { name: string; org: string }, asWritten = false): string {
   const bank = bankName(acct.org);
-  const name = withoutDigits(acct.name);
+  const name = asWritten ? withoutDigits(acct.name) : calm(withoutDigits(acct.name));
   if (!name) return bank || acct.org;
   const said = bank === 'Amex' ? /american express|amex/i.test(name) : name.toLowerCase().includes(bank.toLowerCase());
   return said ? name : `${bank} ${name}`;
@@ -150,7 +153,7 @@ function clearLabels(ledger: Ledger): Ledger {
   const accounts = ledger.accounts.map((a) => {
     if (!isCard(a.name) || a.deleted) return a;
     const feed = Object.values(ledger.importAccounts ?? {})
-      .find((f) => f.account === a.name && (DEFAULT_CARD_LABELS.has(a.label) || oldLabel(f) === a.label));
+      .find((f) => f.account === a.name && (DEFAULT_CARD_LABELS.has(a.label) || [oldLabel(f), cardLabel(f, true)].includes(a.label)));
     if (!feed || cardLabel(feed) === a.label) return a;
     changed = true;
     return { ...a, label: cardLabel(feed), updatedAt: nowISO() };

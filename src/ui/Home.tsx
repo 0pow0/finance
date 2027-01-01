@@ -254,12 +254,15 @@ function BudgetEditor({ ledger, account, month, onSave, onClose }: {
       <div className="stack">
         <label className="field">
           <span>Category</span>
-          <select className="input" value={acct} disabled={!!account} onChange={(e) => setAcct(e.target.value)}>
-            <option value="">Choose…</option>
-            {categories(ledger).map((c) => (
-              <option key={c.name} value={c.name} disabled={!account && budgeted.has(c.name)}>{c.label}</option>
-            ))}
-          </select>
+          <div className="pick">
+            {acct && <CategoryIcon account={acct} />}
+            <select className="input" value={acct} disabled={!!account} onChange={(e) => setAcct(e.target.value)}>
+              <option value="">Choose…</option>
+              {categories(ledger).map((c) => (
+                <option key={c.name} value={c.name} disabled={!account && budgeted.has(c.name)}>{c.label}</option>
+              ))}
+            </select>
+          </div>
         </label>
         <label className="field">
           <span>Monthly amount</span>
@@ -435,9 +438,12 @@ function hoursOld(b: { refreshedAt?: string; asOf: string }, today: string): num
   return daysBetween(b.asOf, today) * 24;
 }
 
+/** "Dec 31, 10:00 AM", kept together when the line breaks. */
 function refreshedText(b: { refreshedAt?: string; asOf: string }): string {
-  if (!b.refreshedAt) return shortDate(b.asOf);
-  return new Date(b.refreshedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const at = b.refreshedAt
+    ? new Date(b.refreshedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : shortDate(b.asOf);
+  return at.replace(/\s/g, '\u00a0');
 }
 
 function statusLine(c: CardBalance): { text: string; cls: string } {
@@ -495,7 +501,7 @@ function CheckLine({ ledger, cards }: { ledger: Ledger; cards: CardBalance[] }) 
     : !even ? ['muted', 'Waiting for the bank’s next update']
     : even < cards.length ? ['good', `✓ ${count(even)} match${even === 1 ? 'es' : ''} the bank${lag ? `, ${lag} ${lag === 1 ? 'is' : 'are'} waiting for it` : ''}${checked < cards.length ? `, ${cards.length - checked} can’t be checked` : ''}`]
     : ['good', checked === 1 ? '✓ The card matches the bank' : `✓ All ${count(checked)} match the bank`];
-  return <p className="tiny"><span className={cls}>{text}</span>{at && <span className="muted"> · {at}</span>}</p>;
+  return <p className="tiny bits"><span className={cls}>{text}</span>{at && <span className="muted">{at}</span>}</p>;
 }
 
 function CardsSection({ ledger, balances, person, onPick }: {
@@ -534,14 +540,16 @@ function CardsSection({ ledger, balances, person, onPick }: {
                 <button className="row" key={c.account.name} onClick={() => onPick(c.account.name)}>
                   <CardIcon title={cardTitle(ledger, c.account)} />
                   <div className="grow">
-                    <div className="title full">{cardParts(cardTitle(ledger, c.account)).name}</div>
+                    <div className="spread">
+                      <span className="title">{cardParts(cardTitle(ledger, c.account)).name}</span>
+                      <span className="amt">{formatUSD(c.owed)}</span>
+                    </div>
                     <div className="tiny bits">
                       <span className={st.cls}>{st.text}</span>
                       {pending !== 0 && <span className="muted">{formatUSD(pending)} pending</span>}
+                      {facts.map((f) => <span key={f} className="muted">{f}</span>)}
                     </div>
-                    {facts.length > 0 && <div className="tiny muted">{facts.join(' · ')}</div>}
                   </div>
-                  <span className="amt">{formatUSD(c.owed)}</span>
                 </button>
               );
             })}

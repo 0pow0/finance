@@ -40,6 +40,8 @@
     --shadow: none;
     color-scheme: dark;
   }
+  /* A sheet lies above the page, so in the dark it's a little lighter. */
+  :root:not([data-theme="light"]) .sheet { --bg: #14171e; --surface: #20242d; --surface-2: #2c313d; --border: #303643; --bar-track: #353c49; --chosen: #475060; }
 }
 
 :root[data-theme="dark"] {
@@ -61,6 +63,7 @@
   --shadow: none;
   color-scheme: dark;
 }
+:root[data-theme="dark"] .sheet { --bg: #14171e; --surface: #20242d; --surface-2: #2c313d; --border: #303643; --bar-track: #353c49; --chosen: #475060; }
 
 :root[data-theme="light"] { color-scheme: light; }
 
@@ -232,7 +235,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
 .btn:disabled { opacity: 0.45; cursor: default; }
 .small-btn { flex: 0 0 auto; min-height: 38px; padding: 0 13px; border-radius: 12px; font-size: 15px; }
 .grow-btn { flex: 1; }
-.small-link, .card .small-link { min-height: 32px; padding: 0; font-size: 15px; font-weight: 600; }
+.btn.small-link, .card .btn.small-link { min-height: 32px; padding: 0; font-size: 15px; font-weight: 600; }
 .round-btn {
   display: grid; place-items: center; width: 42px; height: 42px; padding: 0;
   border: 0; border-radius: 50%; background: var(--surface); box-shadow: var(--shadow);

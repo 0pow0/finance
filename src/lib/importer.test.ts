@@ -263,7 +263,8 @@ describe('card names', () => {
     const { cardLabel } = await import('./importer');
     expect(cardLabel({ name: 'Sapphire Preferred', org: 'Chase Bank' })).toBe('Chase Sapphire Preferred');
     expect(cardLabel({ name: 'Gold Card', org: 'American Express' })).toBe('Amex Gold Card');
-    expect(cardLabel({ name: 'CHASE FREEDOM (...4321)', org: 'Chase' })).toBe('CHASE FREEDOM');
+    expect(cardLabel({ name: 'CHASE FREEDOM (...4321)', org: 'Chase' })).toBe('Chase Freedom');
+    expect(cardLabel({ name: 'CREDIT CARD (1234)', org: 'Chase Bank Ana' })).toBe('Chase Credit Card');
     // The bank is in it once, and the rest of the login's name isn't.
     expect(cardLabel({ name: 'Chase Sapphire Reserve (1234)', org: 'Chase Bank Ana' })).toBe('Chase Sapphire Reserve');
     expect(cardLabel({ name: 'Sapphire Reserve', org: 'Chase Bank Ana' })).toBe('Chase Sapphire Reserve');
@@ -283,15 +284,17 @@ describe('card names', () => {
     const acct = [
       { id: 'x', name: 'Chase Sapphire Reserve (1234)', org: 'Chase Bank Ana', currency: 'USD' },
       { id: 'y', name: 'Freedom', org: 'Chase Bank Ana', currency: 'USD' },
+      { id: 'z', name: 'CREDIT CARD (5678)', org: 'Chase Bank Ana', currency: 'USD' },
     ];
     let { ledger } = applyImport(newLedger('2026-10-01'), payload([], acct));
     const card = (id: string) => ledger.importAccounts![id].account!;
     const label = (id: string) => ledger.accounts.find((a) => a.name === card(id))!.label;
     ledger = updateAccount(ledger, card('x'), { label: 'Chase Ana Chase Sapphire Reserve' });
     ledger = updateAccount(ledger, card('y'), { label: 'My everyday card' });
+    ledger = updateAccount(ledger, card('z'), { label: 'Chase CREDIT CARD' });
     expect(tidy(ledger)).not.toBe(ledger);
     ledger = applyImport(ledger, payload([], acct)).ledger;
-    expect([label('x'), label('y')]).toEqual(['Chase Sapphire Reserve', 'My everyday card']);
+    expect([label('x'), label('y'), label('z')]).toEqual(['Chase Sapphire Reserve', 'My everyday card', 'Chase Credit Card']);
     expect(tidy(ledger)).toBe(ledger);
   });
 });

@@ -640,7 +640,7 @@ function BankAccountSheet({ ledger, id, onSave, onClose }: {
         <p className="tiny muted">
           {acct.copyOf && !target
             ? 'This card is connected twice at SimpleFIN. This connection is skipped so nothing counts twice, and takes over if the other one stops.'
-            : 'Checking and savings accounts are off by default, so paychecks and transfers don’t count as spending. Turning an account on picks up its transactions from the next daily import (the last 10 days).'}
+            : 'Checking and savings accounts are off by default, so paychecks and transfers don’t count as spending. Turning an account on picks up its transactions with the next import, about the last 45 days.'}
         </p>
         <button className="btn primary block" onClick={save}>Save</button>
       </div>

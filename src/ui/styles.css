@@ -255,6 +255,16 @@ select.input {
   background: linear-gradient(45deg, transparent 50%, var(--muted) 50%) calc(100% - 20px) 52% / 6px 6px no-repeat,
     linear-gradient(135deg, var(--muted) 50%, transparent 50%) calc(100% - 14px) 52% / 6px 6px no-repeat, var(--surface);
 }
+/* A menu with the picture of what's chosen in front of it. */
+.pick { position: relative; }
+.pick > .glyph, .pick > .mini-card { position: absolute; z-index: 1; left: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.pick > .mini-card { width: 46px; }
+.pick > .glyph { width: 30px; height: 30px; border-radius: 9px; }
+.pick > .glyph svg { width: 18px; height: 18px; }
+.pick > .glyph + .input { padding-left: 54px; }
+.pick > .mini-card + .input { padding-left: 70px; }
+.facts { display: grid; gap: 4px; }
+.facts-card { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 6px 0 4px; text-align: left; }
 .search { position: relative; }
 .search > svg { position: absolute; left: 14px; top: 50%; width: 19px; height: 19px; margin-top: -9.5px; color: var(--muted); pointer-events: none; }
 .search > .input { padding-left: 42px; }
@@ -279,7 +289,6 @@ select.input {
 .chip > .glyph { flex-basis: 26px; height: 26px; margin-left: -6px; border-radius: 8px; }
 .chip > .glyph svg { width: 15px; height: 15px; }
 .chip > .mini-card { margin-left: -5px; }
-.chip-owner { opacity: 0.75; font-size: 0.9em; }
 .chips.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px 2px; }
 .chips.scroll::-webkit-scrollbar { display: none; }
 .chips.scroll .chip { flex: 0 0 auto; white-space: nowrap; }

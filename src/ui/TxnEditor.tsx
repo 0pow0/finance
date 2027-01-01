@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react';
 import { counted, fromBank } from '../lib/bankview';
-import { cardAndOwner, groupByOwner, shortTitle } from '../lib/cards';
+import { cardTitle, groupByOwner, shortTitle } from '../lib/cards';
 import { isValidDate, todayISO } from '../lib/dates';
 import {
   accountLabel, isCard, isCategory, newId, sortedTransactions, txnSides,
-  type Ledger, type Transaction,
+  type Account, type Ledger, type Transaction,
 } from '../lib/ledger';
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
 import { Sheet, cards, categories, categoryGroup, shortDate, transferAccounts } from './common';
 import { useConfirm } from './confirm';
+import { CardIcon, CategoryIcon, SpendingIcon } from './looks';
 
 /** The most recent category and card used with this payee, to pre-fill the form. */
 function lastUse(ledger: Ledger, payee: string): { category?: string; card?: string } {
@@ -110,13 +111,15 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
     }
   }
 
+  const cardText = (a: Account) => [a.owner, shortTitle(ledger, a)].filter(Boolean).join(' · ');
+
   const facts = (note: string) => {
     const own = ledger.accounts.find((a) => isCard(a.name) && txn?.postings.some((p) => p.account === a.name));
     return (
-      <div className="card">
+      <div className="card center facts">
         <p className="big-number">{formatUSD(Math.abs(txn?.postings[0]?.amount ?? 0))}</p>
-        <p>{new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</p>
-        {own && <p>{cardAndOwner(ledger, own)}</p>}
+        <p className="muted">{new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</p>
+        {own && <p className="facts-card"><CardIcon title={cardTitle(ledger, own)} /><span>{cardText(own)}</span></p>}
         <p className="tiny muted">{note}</p>
       </div>
     );
@@ -148,6 +151,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
     );
   }
 
+  const own = cardList.find((c) => c.name === card);
   const groups = new Map<string, typeof catList>();
   for (const c of catList) {
     const g = categoryGroup(c.name);
@@ -159,12 +163,6 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
       <div className="stack">
         {bank ? facts('Amount, date and card come from the bank.') : (
           <>
-            {uncounted && (
-              <p className="tiny muted">
-                {txn ? 'Added by hand. It counts in the totals once the bank lists it, or once you confirm it when the app asks.'
-                  : 'Card purchases arrive from the bank by themselves. One you add by hand counts once the bank lists it, or once you confirm it when the app asks.'}
-              </p>
-            )}
             <div className="amount-wrap">
               <span className="amount-currency">$</span>
               <input className="amount-input" inputMode="decimal" placeholder="0.00" autoFocus={!txn}
@@ -191,36 +189,39 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
               {recentCats.map((c) => (
                 <button key={c} className={`chip ${category === c ? 'on' : ''}`}
                   onClick={() => { setCategory(c); setTouchedCategory(true); }}>
-                  {accountLabel(ledger, c)}
+                  <CategoryIcon account={c} />{accountLabel(ledger, c)}
                 </button>
               ))}
             </div>
           )}
-          <select className="input" value={category} onChange={(e) => { setCategory(e.target.value); setTouchedCategory(true); }}>
-            <option value="">Choose a category…</option>
-            {!bankPayment && [...groups].map(([g, list]) => (
-              <optgroup key={g} label={g}>
-                {list.map((c) => <option key={c.name} value={c.name}>{c.label}</option>)}
-              </optgroup>
-            ))}
-            {(!bank || bankPayment) && (
-              <optgroup label="Transfers">
-                {transferAccounts(ledger).map((c) => <option key={c.name} value={c.name}>Card payment from {c.label}</option>)}
-              </optgroup>
-            )}
-          </select>
+          <div className="pick">
+            {category && <SpendingIcon account={isCategory(category) ? category : undefined} />}
+            <select className="input" aria-label="Category" value={category} onChange={(e) => { setCategory(e.target.value); setTouchedCategory(true); }}>
+              <option value="">Choose a category…</option>
+              {!bankPayment && [...groups].map(([g, list]) => (
+                <optgroup key={g} label={g}>
+                  {list.map((c) => <option key={c.name} value={c.name}>{c.label}</option>)}
+                </optgroup>
+              ))}
+              {(!bank || bankPayment) && (
+                <optgroup label="Transfers">
+                  {transferAccounts(ledger).map((c) => <option key={c.name} value={c.name}>Card payment from {c.label}</option>)}
+                </optgroup>
+              )}
+            </select>
+          </div>
         </div>
 
         {!bank && (
           <>
             <div className="field">
               <span>Card</span>
-              <div className="chips">
-                {cardList.map((c) => (
-                  <button key={c.name} className={`chip ${card === c.name ? 'on' : ''}`} onClick={() => setCard(c.name)}>
-                    {shortTitle(ledger, c)}{c.owner ? <span className="chip-owner"> · {c.owner}</span> : null}
-                  </button>
-                ))}
+              <div className="pick">
+                {own && <CardIcon title={cardTitle(ledger, own)} />}
+                <select className="input" aria-label="Card" value={card} onChange={(e) => setCard(e.target.value)}>
+                  {!own && <option value="">Choose a card…</option>}
+                  {cardList.map((c) => <option key={c.name} value={c.name}>{cardText(c)}</option>)}
+                </select>
               </div>
             </div>
 
@@ -239,6 +240,12 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
         {error && <p className="error">{error}</p>}
         <button className="btn primary block" onClick={save}>{txn?.flag === '!' ? 'Save as reviewed' : 'Save'}</button>
         {txn && onDelete && !bank && <button className="btn danger block" onClick={() => remove(txn)}>Delete</button>}
+        {!bank && uncounted && (
+          <p className="tiny muted center">
+            {txn ? 'Added by hand. It counts in the totals once the bank lists it, or once you confirm it when the app asks.'
+              : 'Card purchases arrive from the bank by themselves. One you add by hand counts once the bank lists it, or once you confirm it when the app asks.'}
+          </p>
+        )}
       </div>
     </Sheet>
   );

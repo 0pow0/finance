@@ -100,6 +100,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
       source: txn?.source ?? 'manual',
       externalId: txn?.externalId,
       ...(txn?.posted ? { posted: txn.posted } : {}),
+      ...(txn?.kept ? { kept: true } : {}),
     });
   }
 
@@ -160,8 +161,8 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
           <>
             {uncounted && (
               <p className="tiny muted">
-                {txn ? 'Added by hand. Card purchases come from the bank, so this one isn’t counted in the totals.'
-                  : 'Card purchases arrive from the bank by themselves. One you add by hand isn’t counted in the totals.'}
+                {txn ? 'Added by hand. It counts in the totals once the bank lists it, or once you confirm it when the app asks.'
+                  : 'Card purchases arrive from the bank by themselves. One you add by hand counts once the bank lists it, or once you confirm it when the app asks.'}
               </p>
             )}
             <div className="amount-wrap">

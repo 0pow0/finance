@@ -5,7 +5,7 @@ import { adjustToBank, type CardBalance } from '../lib/balances';
 import { on } from '../lib/doubles';
 import type { Ledger } from '../lib/ledger';
 import { formatUSD, type Cents } from '../lib/money';
-import { resolve, suspects, together, type Suspect } from '../lib/settle';
+import { keep, resolve, suspects, together, type Suspect } from '../lib/settle';
 import { shortDate } from './common';
 import { useConfirm } from './confirm';
 
@@ -33,8 +33,23 @@ function why(s: Suspect): string {
 export const offBy = (c: CardBalance) =>
   `The bank says you owe ${formatUSD(Math.abs(c.bank!.difference))} ${c.bank!.difference > 0 ? 'more' : 'less'} than this app.`;
 
+/** Do what suspects suggest. Before anything is taken out, it asks. */
+export function useSettle(ledger: Ledger, card: string, onChange: (l: Ledger) => void) {
+  const ask = useConfirm();
+  return async (picked: Suspect[]) => {
+    const out = picked.filter((s) => s.txn).map((s) => about(card, s));
+    if (out.length && !(await ask({
+      title: out.length === 1 ? 'Remove this from the books?' : `Remove these ${out.length} from the books?`,
+      message: `${out.map((x) => `${x.store}, ${x.amount}, ${x.day}`).join('; ')}.`,
+      confirmLabel: 'Remove', danger: true,
+    }))) return;
+    onChange(picked.reduce((l, s) => resolve(l, card, s), ledger));
+  };
+}
+
 export function CardCheck({ ledger, card, onChange }: { ledger: Ledger; card: CardBalance; onChange: (l: Ledger) => void }) {
   const ask = useConfirm();
+  const settle = useSettle(ledger, card.account.name, onChange);
   const [all, setAll] = useState(false);
   const list = useMemo(() => suspects(ledger, card), [ledger, card]);
   const group = useMemo(() => together(card, list), [card, list]);
@@ -44,16 +59,6 @@ export function CardCheck({ ledger, card, onChange }: { ledger: Ledger; card: Ca
   const matched = ledger.bankBalances?.[name]?.matched?.on;
   const opening = ledger.transactions.find((t) => t.externalId === `opening:${name}`);
   const before = opening ? -on(name, opening) : 0;
-
-  async function settle(picked: Suspect[]) {
-    const out = picked.filter((s) => s.txn).map((s) => about(name, s));
-    if (out.length && !(await ask({
-      title: out.length === 1 ? 'Remove this from the books?' : `Remove these ${out.length} from the books?`,
-      message: `${out.map((x) => `${x.store}, ${x.amount}, ${x.day}`).join('; ')}.`,
-      confirmLabel: 'Remove', danger: true,
-    }))) return;
-    onChange(picked.reduce((l, s) => resolve(l, name, s), ledger));
-  }
 
   return (
     <div className="stack">
@@ -94,6 +99,9 @@ export function CardCheck({ ledger, card, onChange }: { ledger: Ledger; card: Ca
                     <div className="tiny muted">{why(s)}</div>
                     {s.fixes && <div className="tiny good">✓ The card matches {s.item ? 'with' : 'without'} it</div>}
                   </div>
+                  {s.kind === 'by hand' && !s.txn!.kept && (s.fixes || group.includes(s)) && (
+                    <button className="btn small-btn" onClick={() => onChange(keep(ledger, name, s.txn!))}>Keep</button>
+                  )}
                   <button className="btn small-btn" onClick={() => settle([s])}>{s.item ? 'Put back' : 'Remove'}</button>
                 </div>
               );

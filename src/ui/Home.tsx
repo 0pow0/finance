@@ -38,6 +38,7 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
   const byPerson = useMemo(() => spendingByPerson(view, month), [view, month]);
   const pending = pendingSpent(view, month);
   const byHand = handEntered(ledger, month);
+  const kept = handEntered(ledger, month, true);
   const people = ledger.people ?? [];
   const hasShared = ledger.accounts.some((a) => isCard(a.name) && a.owner === SHARED);
   const views = [...people, ...(hasShared ? [SHARED] : [])];
@@ -86,6 +87,7 @@ export function Home({ ledger, month, setMonth, onChange, later, setLater, revie
             <p className="muted small">Spent</p>
             <p className="big-number">{formatUSD(report.totalSpent)}</p>
             {pending !== 0 && <p className="tiny muted">Includes {formatUSD(pending)} pending</p>}
+            {kept !== 0 && <p className="tiny muted">Includes {formatUSD(kept)} added by hand</p>}
             {byHand !== 0 && <p className="tiny muted">Not counted: {formatUSD(byHand)} added by hand</p>}
           </div>
           {report.rows.length > 0 && (

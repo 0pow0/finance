@@ -23,8 +23,9 @@ export function livePending(ledger: Ledger): ReturnType<typeof allPending> {
 
 /**
  * The ledger as the bank sees it, for spending and budget totals: what SimpleFIN reports, posted and
- * pending, and nothing else. Entries made by hand are left out once the bank feed has started.
- * For reading only, never saved. scriptable/budget.js must give the same total (bankview.test.ts).
+ * pending. Once the bank feed has started, entries made by hand are left out, except those you were asked
+ * about and kept. For reading only, never saved. Without those, scriptable/budget.js must give the same
+ * total (bankview.test.ts).
  */
 export function bankView(ledger: Ledger): Ledger {
   const start = feedStart(ledger);
@@ -36,7 +37,7 @@ export function bankView(ledger: Ledger): Ledger {
     }));
   return {
     ...ledger,
-    transactions: [...ledger.transactions.filter((t) => !start || t.date < start || fromBank(t)), ...pending],
+    transactions: [...ledger.transactions.filter((t) => !start || t.date < start || fromBank(t) || t.kept), ...pending],
   };
 }
 
@@ -55,11 +56,11 @@ export function pendingSpent(view: Ledger, month: string, person?: string): Cent
     .reduce((s, t) => s + spent(t), 0);
 }
 
-/** Spending entered by hand that bankView leaves out of a month's total. */
-export function handEntered(ledger: Ledger, month: string): Cents {
+/** Spending entered by hand that bankView leaves out of a month's total, or with `kept`, that it includes. */
+export function handEntered(ledger: Ledger, month: string, kept = false): Cents {
   const start = feedStart(ledger);
   if (!start) return 0;
   return ledger.transactions
-    .filter((t) => monthOf(t.date) === month && t.date >= start && !fromBank(t))
+    .filter((t) => monthOf(t.date) === month && t.date >= start && !fromBank(t) && !!t.kept === kept)
     .reduce((s, t) => s + spent(t), 0);
 }

@@ -42,6 +42,8 @@ export interface Transaction {
   source: TxnSource;
   /** Id from the bank feed, used to avoid importing the same transaction twice. */
   externalId?: string;
+  /** You entered it, the bank doesn't list it, and you said that it's right. So it counts. */
+  kept?: true;
   updatedAt?: string;
 }
 

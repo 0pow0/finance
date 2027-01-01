@@ -43,7 +43,7 @@ interface Entry extends Item {
 export const itemNames = (...names: string[]) => names.map((n) => n.trim().toLowerCase()).filter(Boolean);
 export const NEAR = 5;
 /** How many days the bank may take to list a purchase. */
-const SLOW = 7;
+export const SLOW = 7;
 const daysApart = (a: string, b: string) => Math.round(Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000);
 
 /**

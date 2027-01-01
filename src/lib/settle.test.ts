@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { cardBalances, setOpening } from './balances';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { adjustToBank, cardBalances, setOpening } from './balances';
 import { counted } from './bankview';
 import { fromBeancount, toBeancount } from './beancount';
 import { countedOnce, keepApart, shortTitle } from './cards';
@@ -8,7 +8,7 @@ import { on } from './doubles';
 import { applyImport, type ImportPayload } from './importer';
 import { deleteTransaction, newLedger, setPeople, simpleTxn, startOver, updateAccount, upsertTransaction, type Ledger, type Transaction } from './ledger';
 import { keepTogether, questions, takeApart } from './questions';
-import { cardChecks, putBack, resolve, settleBooks, suspects, together } from './settle';
+import { cardChecks, keep, putBack, resolve, settleBooks, suspects, together, unsure } from './settle';
 import { FakeBank, beanCheck, hasBeanCheck } from './testing';
 
 const read = (l: Ledger, ...files: ImportPayload[]) => settleBooks(files.reduce((x, f) => applyImport(x, f).ledger, l));
@@ -494,6 +494,8 @@ describe('a balance that is ahead of what the bank lists', () => {
   const opening = (l: Ledger) => l.transactions.find((t) => t.payee === 'Starting balance')?.postings[0].amount;
   const status = (l: Ledger) => cardBalances(l)[0].bank!.status;
   const asks = (l: Ledger) => questions(l, cardChecks(l)).map((q) => q.kind);
+  const sum = (xs: Iterable<number>) => [...xs].reduce((s, x) => s + x, 0);
+  const spent = (l: Ledger) => sum(counted(l).values());
   const owed = (bank: FakeBank, n: number) => bank.balance('freedom', D(n)) / 100;
   const pay = (bank: FakeBank, n: number, dollars: number) => bank.buy('freedom', D(n), -dollars, 'Payment Thank You-Mobile');
   /** As older versions left it: they didn't note how the starting balance came about. */
@@ -655,6 +657,113 @@ describe('a balance that is ahead of what the bank lists', () => {
         expectOff(l, ['Chase Freedom']);
       }
     }
+  });
+
+  describe('with a clock that goes along', () => {
+    afterEach(() => { vi.useRealTimers(); });
+    const noon = (n: number) => vi.setSystemTime(new Date(`${D(n)}T20:00:00Z`));
+    /** A day when the bank's balance counts a purchase that its list doesn't have yet, and the day after. */
+    function outOfStep(bank: FakeBank, l: Ledger, n: number, days = 10) {
+      noon(n);
+      const t = bank.bought.find((b) => b.date === D(n - 1))!;
+      const day = read(l, without(bank.file(D(n), days), (x) => x.id === `a-${t.id}`));
+      expect(cardChecks(day)[0].bank).toMatchObject({ status: 'lag', difference: t.cents });
+      expect(asks(day)).toEqual([]);
+      expectOff(day, []);
+      noon(n + 1);
+      const next = read(day, bank.file(D(n + 1), days));
+      expect(status(next)).toBe('match');
+      expectOff(next, []);
+      return next;
+    }
+
+    it('a refund that the bank never listed: you add it, say that it is right, and that is that', () => {
+      for (const first of [20, 35]) { // the starting balance still on trial, or not any more
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const bank = start(60);
+        bank.buy('freedom', D(6), -184.5, 'REI #41 REFUND');
+        const refund = `a-${bank.bought.at(-1)!.id}`;
+        const hidden = (n: number, days = 10) => without(bank.file(D(n), days), (t) => t.id === refund);
+        let l = newLedger(START);
+        for (let n = 20; n <= first; n += 5) { noon(n); l = read(l, hidden(n, n === 20 ? 30 : 10)); }
+        expect(opening(l)).toBe(-7700 + 18450);
+        const card = cardBalances(l)[0].account.name;
+        const before = spent(l);
+        l = upsertTransaction(l, simpleTxn({ date: D(6), payee: 'REI refund', amount: -18450, card, category: 'Expenses:Shopping' }));
+        expect([asks(l), spent(l)]).toEqual([['off'], before]);
+        expect(suspects(l, cardBalances(l)[0])).toMatchObject([{ kind: 'by hand', fixes: true }]);
+        const asked = l;
+        const added = unsure(l, cardBalances(l)[0])!;
+        l = keep(l, card, added);
+        expect([status(l), opening(l), asks(l), spent(l)]).toEqual(['match', -7700, [], before - 18450]);
+        expectOff(l, []);
+        expect(counted(fromBeancount(toBeancount(l))).get(added.id)).toBe(-18450);
+        // From then on, it is no reason to ask when the bank is out of step.
+        noon(first + 5);
+        l = read(l, hidden(first + 5));
+        noon(first + 9);
+        l = outOfStep(bank, read(l, hidden(first + 9)), first + 10);
+        expect(opening(l)).toBe(-7700);
+        // And if the bank lists it after all, it is there once.
+        for (const x of [asked, l]) {
+          noon(first + 12);
+          const all = read(x, bank.file(D(first + 12), 60));
+          expect(all.transactions.filter((t) => on(card, t) === 18450)).toMatchObject([{ payee: 'REI refund', externalId: `simplefin:a:${refund}` }]);
+          expect([status(all), opening(all), asks(all)]).toEqual(['match', -7700, []]);
+          expectOff(all, []);
+          expect(spent(all)).toBe(sum(bank.bought.filter((b) => b.date <= D(first + 12)).map((b) => b.cents)));
+        }
+      }
+    });
+
+    it('asks about two that you added one after the other', () => {
+      const bank = start(60);
+      bank.buy('freedom', D(6), -184.5, 'REI #41 REFUND');
+      bank.buy('freedom', D(8), 31.07, 'ZARA 3311');
+      const both = bank.bought.slice(-2).map((t) => `a-${t.id}`);
+      let l = read(newLedger(START), without(bank.file(D(20), 30), (t) => both.includes(t.id)));
+      const card = cardBalances(l)[0].account.name;
+      const before = spent(l);
+      const add = (date: string, payee: string, amount: number) => {
+        l = upsertTransaction(l, simpleTxn({ date, payee, amount, card, category: 'Expenses:Shopping' }));
+      };
+      add(D(6), 'REI refund', -18450);
+      add(D(8), 'Zara', 3107);
+      const next = () => unsure(l, cardBalances(l)[0]);
+      expect([asks(l), next()?.payee]).toEqual([['off'], 'REI refund']);
+      l = keep(l, card, next()!);
+      expect([asks(l), next()?.payee]).toEqual([['off'], 'Zara']);
+      const gone = deleteTransaction(l, next()!.id);
+      expect([status(gone), asks(gone), spent(gone)]).toEqual(['match', [], before - 18450]);
+      l = keep(l, card, next()!);
+      expect([status(l), asks(l), next(), spent(l), opening(l)]).toEqual(['match', [], undefined, before - 18450 + 3107, -7700]);
+      expectOff(l, []);
+    });
+
+    it('what you deleted or adjusted before the card last matched is no reason to ask', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const bank = start(60);
+      noon(20);
+      const before = read(newLedger(START), bank.file(D(10), 30), bank.file(D(20)));
+      noon(21);
+      const gone = purchases(before).find((t) => t.date === D(17))!;
+      let l = deleteTransaction(before, gone.id);
+      expect(asks(l)).toEqual(['off']);
+      l = read(l, bank.file(D(21)));
+      expect(asks(l)).toEqual(['off']);
+      l = adjustToBank(l, cardBalances(l)[0]);
+      expectOff(l, []);
+      noon(23);
+      l = read(l, bank.file(D(23)));
+      expect(Object.values(l.bankBalances!)[0].deleted).toMatchObject([{ externalId: gone.externalId }]);
+      expect(status(l)).toBe('match');
+      l = outOfStep(bank, l, 25);
+      expect(l.transactions.some((t) => t.payee === 'Balance adjustment')).toBe(true);
+      // What you delete now is one.
+      l = deleteTransaction(l, purchases(l).find((t) => t.date === D(22))!.id);
+      noon(27);
+      expect(asks(read(l, without(bank.file(D(27)), (t) => t.id === `a-${bank.bought.find((b) => b.date === D(26))!.id}`)))).toEqual(['off']);
+    });
   });
 
   it('counts only one of the charges that are pending: the card is fine, and so is what you typed in for them', () => {

@@ -5,7 +5,7 @@
 import { AHEAD, cardBalances, restart, setOpening, type CardBalance } from './balances';
 import { mergeCertain, untangle } from './cards';
 import { addDays } from './dates';
-import { NEAR, byHand, dropDoubles, feedOf, itemNames, on, waiting } from './doubles';
+import { NEAR, SLOW, byHand, dropDoubles, feedOf, itemNames, on, waiting } from './doubles';
 import {
   ADJUSTMENT_ACCOUNT, deleteTransaction, newId, upsertTransaction,
   type DeletedItem, type Ledger, type Transaction,
@@ -95,7 +95,19 @@ const alike = (card: string, t: Transaction, bank: Transaction[]) => bank.filter
 /** Whether something on a card through `day` may be why it is off. Then the app asks. */
 function explained(ledger: Ledger, c: CardBalance, day: string): boolean {
   const list = suspects(ledger, c).filter((s) => (s.item ?? s.txn!).date <= day);
-  return list.some((s) => s.fixes || ['deleted', 'adjustment', 'by hand'].includes(s.kind)) || together(c, list).length > 0;
+  const yours = (s: Suspect) => ['deleted', 'adjustment', 'by hand'].includes(s.kind) && isNew(ledger, c.account.name, s);
+  return list.some((s) => s.fixes || yours(s)) || together(c, list).length > 0;
+}
+
+/** Whether you deleted or added it after the card last matched, and haven't been asked about it yet. */
+function isNew(ledger: Ledger, card: string, { kind, item, txn }: Suspect): boolean {
+  const { trial, matched } = ledger.bankBalances![card];
+  const last = trial?.at ?? matched?.on;
+  if (txn?.kept) return false;
+  if (!last) return true;
+  if (item) return Object.values(ledger.tombstones ?? {}).some((t) => t.externalId === item.externalId && t.at >= last);
+  // What you enter counts only once the bank had time to list it.
+  return !txn!.updatedAt || txn!.updatedAt >= last || (kind === 'by hand' && txn!.date > addDays(last.slice(0, 10), -SLOW));
 }
 
 /**
@@ -249,9 +261,26 @@ export function together(c: CardBalance, list: Suspect[]): Suspect[] {
   return find(0, 2, 0) ?? find(0, 3, 0) ?? [];
 }
 
+/** What you entered, when that alone is what the card is off by: the first one that you haven't confirmed. */
+export function unsure(ledger: Ledger, c: CardBalance): Transaction | undefined {
+  const list = suspects(ledger, c);
+  const fixes = list.filter((s) => s.fixes);
+  const why = fixes.length === 1 ? fixes : together(c, list);
+  return why.every((s) => s.kind === 'by hand' && !s.txn!.kept) ? why[0]?.txn : undefined;
+}
+
 /** Do what a suspect suggests: put the deleted entry back, or take the wrong one out. */
 export const resolve = (ledger: Ledger, card: string, s: Suspect): Ledger =>
   (s.item ? putBack(ledger, card, s.item) : deleteTransaction(ledger, s.txn!.id));
+
+/**
+ * What you entered is right, though the bank doesn't list it, so it counts. The bank's balance had it when the
+ * starting balance was set, so it goes out of that.
+ */
+export function keep(ledger: Ledger, card: string, t: Transaction): Ledger {
+  const opening = ledger.transactions.find((x) => x.externalId === `opening:${card}`);
+  return setOpening(upsertTransaction(ledger, { ...t, kept: true }), card, (opening ? on(card, opening) : 0) - on(card, t));
+}
 
 /** Put a deleted bank transaction back. */
 export function putBack(ledger: Ledger, card: string, item: DeletedItem): Ledger {

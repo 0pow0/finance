@@ -3,11 +3,11 @@
 import { useMemo } from 'react';
 import type { CardBalance } from '../lib/balances';
 import { cardInfo, cardTitle, keepApart, mergeCards } from '../lib/cards';
-import { SHARED, txnAmount, updateAccount, type Account, type Ledger } from '../lib/ledger';
+import { SHARED, txnAmount, updateAccount, type Account, type Ledger, type Transaction } from '../lib/ledger';
 import { formatUSD } from '../lib/money';
 import { keepTogether, questions, takeApart, type Question } from '../lib/questions';
-import { suspects } from '../lib/settle';
-import { about, offBy } from './CardCheck';
+import { keep, suspects, unsure, type Suspect } from '../lib/settle';
+import { about, offBy, useSettle } from './CardCheck';
 import { shortDate } from './common';
 
 export function Questions({ ledger, balances, later, setLater, onChange, onCheck }: {
@@ -64,6 +64,8 @@ function Body({ q, ledger, onChange, onCheck }: { q: Question; ledger: Ledger; o
     }
     case 'off': {
       const name = q.card.account.name;
+      const yours = unsure(ledger, q.card);
+      if (yours) return <Added ledger={ledger} card={q.card} txn={yours} onChange={onChange} />;
       const [first] = suspects(ledger, q.card);
       const x = first?.fixes ? about(name, first) : undefined;
       return (
@@ -86,6 +88,27 @@ function Body({ q, ledger, onChange, onCheck }: { q: Question; ledger: Ledger; o
       </>
     );
   }
+}
+
+/** Something you added to a card that the bank doesn't list, and that is why the card is off. */
+function Added({ ledger, card: { account }, txn, onChange }: { ledger: Ledger; card: CardBalance; txn: Transaction; onChange: (l: Ledger) => void }) {
+  const settle = useSettle(ledger, account.name, onChange);
+  const s: Suspect = { kind: 'by hand', txn, fixes: true };
+  const x = about(account.name, s);
+  return (
+    <>
+      <strong>Is this right?</strong>
+      <div>
+        <div className="spread"><span className="title">{x.store}</span><span className="amt">{x.amount}</span></div>
+        <div className="tiny muted">{x.day} · {cardTitle(ledger, account)}{account.owner ? ` · ${account.owner}` : ''}</div>
+      </div>
+      <span className="small">You added it, and the bank doesn’t list it. If it really happened, keep it. Then it counts in the totals.</span>
+      <div className="hstack">
+        <button className="btn grow-btn" onClick={() => onChange(keep(ledger, account.name, txn))}>Keep it</button>
+        <button className="btn grow-btn" onClick={() => settle([s])}>Remove it</button>
+      </div>
+    </>
+  );
 }
 
 /** What helps to recognize a card. */

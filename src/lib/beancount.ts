@@ -118,6 +118,7 @@ export function toBeancount(ledger: Ledger): string {
     if (t.externalId) out.push(`  external_id: ${quote(t.externalId)}`);
     if (t.posted) out.push(`  posted: ${t.posted}`);
     if (bought) out.push(`  bought: ${bought}`);
+    if (t.kept) out.push('  kept: TRUE');
     if (pending) out.push('  pending: TRUE');
     for (const p of t.postings) {
       out.push(`  ${p.account}  ${centsToDecimal(p.amount)} ${ledger.currency}`);
@@ -286,6 +287,7 @@ export function fromBeancount(text: string): Ledger {
       if (ext) t.externalId = ext;
       const posted = meta.get('posted');
       if (posted) t.posted = posted;
+      if (meta.get('kept') === 'TRUE') t.kept = true;
       ledger.transactions.push(t);
     } else if ((m = BALANCE_RE.exec(b.head))) {
       const [, date, account, amount, cur] = m;

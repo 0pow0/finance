@@ -1,7 +1,7 @@
 // Turning on Face ID: from Settings, or offered right after the passphrase was typed.
 
 import { useState } from 'react';
-import { createPasskey, describePasskeyError, passkeySecret } from '../lib/passkey';
+import { createPasskey, describePasskeyError, passkeySecret, PasskeyUnsupportedError, type PasskeyVia } from '../lib/passkey';
 import type { Session } from '../lib/vault';
 import { Sheet } from './common';
 import { Icon } from './looks';
@@ -18,7 +18,7 @@ export function FaceIdSheet({ session, known, onClose, onNever, onDone }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // iPhones give a passkey's secret when it is used, not when it is made, so they may need a second tap.
-  const [created, setCreated] = useState<{ credentialId: string; salt: string } | null>(null);
+  const [created, setCreated] = useState<{ credentialId: string; salt: string; via: PasskeyVia } | null>(null);
 
   async function turnOn() {
     setBusy(true);
@@ -35,9 +35,10 @@ export function FaceIdSheet({ session, known, onClose, onNever, onDone }: {
         setCreated(passkey);
         made = passkey;
       }
-      await session.enablePasskey(pass, { ...made, secret: await passkeySecret(made.credentialId, made.salt) });
+      await session.enablePasskey(pass, { ...made, secret: await passkeySecret(made.credentialId, made.salt, made.via) });
       onDone();
     } catch (e) {
+      if (e instanceof PasskeyUnsupportedError) setCreated(null); // the next try makes a new one
       // Right after the passkey was made, the phone may want a tap first. That's no error: the button asks for it.
       if (!(made && !created && (e as Error).name === 'NotAllowedError')) setError(describePasskeyError(e));
     } finally {
@@ -69,7 +70,7 @@ export function FaceIdSheet({ session, known, onClose, onNever, onDone }: {
         </button>
         {known && <button type="button" className="btn link block" onClick={onNever}>Not now</button>}
         {!created && (
-          <p className="tiny muted center">It saves a passkey on this phone. If iPhone asks where, choose Passwords.</p>
+          <p className="tiny muted center">It saves a passkey, in Apple Passwords or a password manager like Bitwarden.</p>
         )}
       </form>
     </Sheet>

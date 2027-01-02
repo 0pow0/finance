@@ -78,12 +78,12 @@ describe('Face ID (passkey) unlock', () => {
     const { session } = await createVault('passphrase for face id');
     await session.save({ ...session.ledger, title: 'Face ID test' });
     const secret = crypto.getRandomValues(new Uint8Array(32));
-    await expect(session.enablePasskey('wrong passphrase', { credentialId: 'x', salt: 's', secret })).rejects.toThrow();
-    await session.enablePasskey('passphrase for face id', { credentialId: 'cred1', salt: 'salt1', secret });
+    await expect(session.enablePasskey('wrong passphrase', { credentialId: 'x', salt: 's', via: 'prf', secret })).rejects.toThrow();
+    await session.enablePasskey('passphrase for face id', { credentialId: 'cred1', salt: 'salt1', via: 'handle', secret });
     expect(session.hasPasskey).toBe(true);
 
-    const s2 = await unlockWithPasskey(async (id, salt) => {
-      expect([id, salt]).toEqual(['cred1', 'salt1']);
+    const s2 = await unlockWithPasskey(async (id, salt, via) => {
+      expect([id, salt, via]).toEqual(['cred1', 'salt1', 'handle']);
       return secret;
     });
     expect(s2.ledger.title).toBe('Face ID test');
@@ -94,5 +94,18 @@ describe('Face ID (passkey) unlock', () => {
     expect((await unlockWithPasskey(async () => secret)).ledger.title).toBe('Saved again');
     await s2.disablePasskey();
     await expect(unlockWithPasskey(async () => secret)).rejects.toThrow(/isn’t set up/);
+  });
+
+  it('keeps opening phones that turned it on before 0.14.1', async () => {
+    const { unlockWithPasskey } = await import('./vault');
+    const { session } = await createVault('passphrase for face id');
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    await session.enablePasskey('passphrase for face id', { credentialId: 'cred1', salt: 'salt1', secret } as Parameters<typeof session.enablePasskey>[1]);
+    expect((await loadVault())?.passkey?.via).toBeUndefined();
+    const again = await unlockWithPasskey(async (_id, _salt, via) => {
+      expect(via).toBe('prf');
+      return secret;
+    });
+    expect(again.hasPasskey).toBe(true);
   });
 });

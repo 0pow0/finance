@@ -17,6 +17,7 @@ import {
   type WrappedKey,
 } from './crypto';
 import { assertLedger, newLedger, type Ledger } from './ledger';
+import type { PasskeyVia } from './passkey';
 import { todayISO } from './dates';
 
 export interface VaultRecord {
@@ -28,8 +29,8 @@ export interface VaultRecord {
   lastBackupAt?: string;
   /** This phone's own settings (e.g. its GitHub token), encrypted with the household key. Never synced. */
   device?: EncryptedBlob;
-  /** Face ID unlock: the household key wrapped with a secret only this phone's passkey can produce. */
-  passkey?: { credentialId: string; salt: string; wrapped: SecretWrappedKey; createdAt: string };
+  /** Face ID unlock: the household key wrapped with a secret only this phone's passkey gives. Without `via` it's "prf". */
+  passkey?: { credentialId: string; salt: string; via?: PasskeyVia; wrapped: SecretWrappedKey; createdAt: string };
 }
 
 export interface DeviceSettings {
@@ -183,13 +184,13 @@ export class Session {
   /** Turn on Face ID unlock for this phone, given the passkey and the secret it produced. */
   async enablePasskey(
     passphrase: string,
-    passkey: { credentialId: string; salt: string; secret: Uint8Array<ArrayBuffer> },
+    passkey: { credentialId: string; salt: string; via: PasskeyVia; secret: Uint8Array<ArrayBuffer> },
   ): Promise<void> {
     const raw = await unwrapWithPassphrase(this.record.wrapped, passphrase);
-    const { credentialId, salt, secret } = passkey;
+    const { credentialId, salt, via, secret } = passkey;
     const wrapped = await wrapWithSecret(raw, secret);
     const latest = (await loadVault()) ?? this.record;
-    this.record = { ...latest, passkey: { credentialId, salt, wrapped, createdAt: new Date().toISOString() } };
+    this.record = { ...latest, passkey: { credentialId, salt, via, wrapped, createdAt: new Date().toISOString() } };
     await storeVault(this.record);
   }
 
@@ -281,10 +282,10 @@ export async function resetPassphrase(recoveryKey: string, newPassphrase: string
 
 /** Unlock with Face ID. `getSecret` uses the passkey (asking for Face ID). */
 export async function unlockWithPasskey(
-  getSecret: (credentialId: string, salt: string) => Promise<Uint8Array<ArrayBuffer>>,
+  getSecret: (credentialId: string, salt: string, via: PasskeyVia) => Promise<Uint8Array<ArrayBuffer>>,
 ): Promise<Session> {
   const record = await loadVault();
   if (!record?.passkey) throw new Error('Face ID isn’t set up on this phone.');
-  const secret = await getSecret(record.passkey.credentialId, record.passkey.salt);
-  return Session.open(await unwrapWithSecret(record.passkey.wrapped, secret), record);
+  const { credentialId, salt, via = 'prf', wrapped } = record.passkey;
+  return Session.open(await unwrapWithSecret(wrapped, await getSecret(credentialId, salt, via)), record);
 }

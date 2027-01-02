@@ -41,6 +41,11 @@ export default defineConfig({
   base: './',
   plugins: [react(), cspPlugin(), firstPaintPlugin()],
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
-  build: { sourcemap: false, assetsInlineLimit: 0 },
+  build: {
+    sourcemap: false,
+    assetsInlineLimit: 0,
+    // The marks of the stores are large and rarely change, so phones can keep them through an update.
+    rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'marks', test: /marks\.ts$/ }] } } },
+  },
   test: { environment: 'node' },
 });

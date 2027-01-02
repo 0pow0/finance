@@ -9,7 +9,7 @@ import {
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
 import { Sheet, cards, categories, categoryGroup, shortDate, transferAccounts } from './common';
 import { useConfirm } from './confirm';
-import { CardIcon, CategoryIcon, SpendingIcon } from './looks';
+import { CardIcon, CategoryIcon, SpendingIcon, StoreIcon } from './looks';
 
 /** The most recent category and card used with this payee, to pre-fill the form. */
 function lastUse(ledger: Ledger, payee: string): { category?: string; card?: string } {
@@ -117,6 +117,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
     const own = ledger.accounts.find((a) => isCard(a.name) && txn?.postings.some((p) => p.account === a.name));
     return (
       <div className="card center facts">
+        {txn && <StoreIcon payee={txn.payee || txn.narration} account={txn.postings.find((p) => isCategory(p.account))?.account} letter />}
         <p className="big-number">{formatUSD(Math.abs(txn?.postings[0]?.amount ?? 0))}</p>
         <p className="muted">{new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</p>
         {own && <p className="facts-card"><CardIcon title={cardTitle(ledger, own)} /><span>{cardText(own)}</span></p>}

@@ -167,6 +167,10 @@ button.row:active { background: var(--surface-2); }
   border-radius: 11px; background: var(--c); color: #fff;
 }
 .glyph svg { width: 20px; height: 20px; }
+.glyph.store { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent); }
+.glyph.store svg { width: 28px; height: 23px; }
+.glyph.store b { font-weight: 800; line-height: 1; letter-spacing: -0.02em; text-align: center; }
+.glyph.store i { display: block; font-style: normal; }
 .settings > h3 { margin: 12px 4px -4px; color: var(--muted); font-size: 15px; font-weight: 600; letter-spacing: 0; }
 .settings > h1 + h3 { margin-top: 0; }
 .settings > .seg svg { width: 17px; height: 17px; margin-right: 7px; vertical-align: -3px; }
@@ -188,6 +192,10 @@ button.row:active { background: var(--surface-2); }
   border-radius: 7px; background: linear-gradient(145deg, color-mix(in srgb, var(--c) 82%, #fff), var(--c) 60%); color: #fff;
   font: 600 10px/1 var(--num); font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+.tiny > .mini-card {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 16px; margin: 0 5px 0 1px; padding: 0;
+  border-radius: 4px; font-size: 9.5px; vertical-align: 1px;
 }
 .new-dot { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; }
 .new-dot.on { background: var(--accent); }
@@ -270,6 +278,7 @@ select.input {
 .pick > .glyph + .input { padding-left: 54px; }
 .pick > .mini-card + .input { padding-left: 70px; }
 .facts { display: grid; gap: 4px; }
+.facts > .glyph { justify-self: center; width: 36px; margin: 10px 0 12px; transform: scale(1.5); }
 .facts-card { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 6px 0 4px; text-align: left; }
 .search { position: relative; }
 .search > svg { position: absolute; left: 14px; top: 50%; width: 19px; height: 19px; margin-top: -9.5px; color: var(--muted); pointer-events: none; }

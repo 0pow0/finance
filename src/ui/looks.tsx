@@ -1,7 +1,9 @@
 // What things look like: the icons, and a color for each category, person and card.
 
 import type { CSSProperties } from 'react';
+import { brandOf } from '../lib/brands';
 import { ALL_SPENDING, SHARED, type Ledger } from '../lib/ledger';
+import { MARKS, type Mark } from './marks';
 
 /** Drawn with lines in a box of 24 by 24. */
 const PATHS: Record<string, string> = {
@@ -121,6 +123,30 @@ export const CategoryIcon = ({ account, dot }: { account: string; dot?: boolean 
 /** What a transaction was for. Without an account it only moved money, like a card payment. */
 export const SpendingIcon = ({ account, dot }: { account?: string; dot?: boolean }) =>
   account ? <CategoryIcon account={account} dot={dot} /> : <Glyph name="swap" color="#8a93a6" dot={dot} />;
+
+/** Size of the letters on a tile, by the length of the longest word. */
+const LETTERS = [19, 19, 16, 13, 11, 9.5, 8.5, 7.5, 7];
+
+/** The mark of a well-known store. Others get the icon of the category or, where the whole list has the same one, their first letter. */
+export function StoreIcon({ payee, account, dot, letter }: { payee: string; account?: string; dot?: boolean; letter?: boolean }) {
+  const brand = account && brandOf(payee);
+  const first = letter && /[\p{L}\p{N}]/u.exec(payee)?.[0].toUpperCase();
+  const mark: Mark | undefined = brand ? MARKS[brand] : account && first ? { tile: categoryLook(account).color, text: first } : undefined;
+  if (!mark) return <SpendingIcon account={account} dot={dot} />;
+  const words = mark.text?.split(' ') ?? [];
+  return (
+    <span className="glyph store" style={colored(mark.tile)}>
+      {mark.d ? (
+        <svg viewBox={mark.box ?? '0 0 480 480'} aria-hidden>
+          {mark.d.map(([d, color], i) => <path key={i} d={d} fill={color ?? mark.ink ?? '#fff'} />)}
+        </svg>
+      ) : (
+        <b style={{ color: mark.ink, fontSize: LETTERS[Math.max(...words.map((w) => w.length))] }} aria-hidden>{words.map((w) => <i key={w}>{w}</i>)}</b>
+      )}
+      {dot && <span className="new-dot on" role="img" aria-label="Needs review" />}
+    </span>
+  );
+}
 
 const PEOPLE = ['#2f6fed', '#0f9f8f', '#8e5bd9', '#d97b16', '#d6409f'];
 

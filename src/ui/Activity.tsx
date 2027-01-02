@@ -9,7 +9,7 @@ import {
 import { formatUSD } from '../lib/money';
 import { cardChecks } from '../lib/settle';
 import { AlikeNote, cards, shortDate } from './common';
-import { Icon, SpendingIcon } from './looks';
+import { Icon, StoreIcon } from './looks';
 
 export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, toast }: {
   ledger: Ledger;
@@ -125,7 +125,7 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
           <div className="list">
             {pending.map((p) => (
               <div className="row pending-row" key={`${p.card}:${p.id}`}>
-                <SpendingIcon account={p.payment ? undefined : p.category} />
+                <StoreIcon payee={p.payee} account={p.payment ? undefined : p.category} />
                 <div className="grow">
                   <div className="spread">
                     <span className="title">{p.payee}</span>
@@ -163,7 +163,7 @@ export function Activity({ ledger, onOpen, reviewOnly, setReviewOnly, onChange, 
                 const own = t.postings.find((p) => isCard(p.account)) ?? from;
                 return (
                   <button className="row" key={t.id} onClick={() => onOpen(t)}>
-                    <SpendingIcon account={spending ? t.postings.find((p) => isCategory(p.account))!.account : undefined} dot={t.flag === '!'} />
+                    <StoreIcon payee={t.payee || t.narration} account={t.postings.find((p) => isCategory(p.account))?.account} dot={t.flag === '!'} />
                     <div className="grow">
                       <div className="spread">
                         <span className="title">{t.payee || t.narration || '(no payee)'}</span>

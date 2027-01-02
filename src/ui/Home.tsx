@@ -14,7 +14,7 @@ import { centsToDecimal, formatUSD, parseCents, type Cents } from '../lib/money'
 import { cardChecks } from '../lib/settle';
 import { CardCheck } from './CardCheck';
 import { AlikeNote, Sheet, categories, shortDate } from './common';
-import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, SpendingIcon, cardParts, categoryLook, colored } from './looks';
+import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, StoreIcon, cardParts, categoryLook, colored } from './looks';
 import { Questions } from './Questions';
 
 export function Home({ ledger, status, month, setMonth, onChange, later, setLater, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
@@ -480,16 +480,15 @@ function CategorySheet({ ledger, alikes, account, month, person, budgeted, onClo
               const card = from ? ledger.accounts.find((a) => a.name === from.account) : undefined;
               return (
                 <button className="row" key={t.id} disabled={isPendingTxn(t)} onClick={() => onOpenTxn(t)}>
-                  {card && <CardIcon title={cardTitle(ledger, card)} />}
+                  <StoreIcon payee={t.payee || t.narration} account={account} dot={t.flag === '!'} letter />
                   <div className="grow">
                     <div className="spread">
-                      <span className="title">
-                        {t.flag === '!' && <span className="new-dot on inline" role="img" aria-label="Needs review" />}{t.payee || t.narration || '(no payee)'}
-                      </span>
+                      <span className="title">{t.payee || t.narration || '(no payee)'}</span>
                       <span className={`amt ${amount < 0 ? 'good' : ''}`}>{amount < 0 ? `+${formatUSD(-amount)}` : formatUSD(amount)}</span>
                     </div>
                     <div className="tiny muted">
-                      {[shortDate(t.date), isPendingTxn(t) && 'Pending', !person && card?.owner, card && cardParts(cardTitle(ledger, card)).name].filter(Boolean).join(' · ')}
+                      {[shortDate(t.date), isPendingTxn(t) && 'Pending', !person && card?.owner].filter(Boolean).join(' · ')}
+                      {card && <> · <CardIcon title={cardTitle(ledger, card)} />{cardParts(cardTitle(ledger, card)).name}</>}
                     </div>
                     <AlikeNote alike={alikes.get(t.id)} />
                   </div>
@@ -704,10 +703,10 @@ function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }
             <div className="list">
               {pending.map((p) => (
                 <div className="row" key={p.id}>
-                  <SpendingIcon account={p.payment ? undefined : p.category} />
+                  <StoreIcon payee={p.payee} account={p.payment ? undefined : p.category} />
                   <div className="grow">
                     <div className="title">{p.payee}</div>
-                    <div className="tiny muted">{shortDate(p.date)}</div>
+                    <div className="tiny muted">{shortDate(p.date)}{!p.payment && ` · ${accountLabel(ledger, p.category)}`}</div>
                   </div>
                   <span className="amt muted">{formatUSD(p.amount)}</span>
                 </div>
@@ -721,12 +720,13 @@ function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }
           <div className="list">
             {mine.slice(0, limit).map((t) => {
               const amt = -t.postings.filter((p) => p.account === name).reduce((s, p) => s + p.amount, 0);
+              const category = t.postings.find((p) => isCategory(p.account))?.account;
               return (
                 <button className="row" key={t.id} onClick={() => onOpenTxn(t)}>
-                  <SpendingIcon account={t.postings.find((p) => isCategory(p.account))?.account} />
+                  <StoreIcon payee={t.payee || t.narration} account={category} />
                   <div className="grow">
                     <div className="title">{t.payee || t.narration}</div>
-                    <div className="tiny muted">{shortDate(t.date)}{!fromBank(t) && t.postings.some((p) => isCategory(p.account)) ? ' · Added by hand' : ''}</div>
+                    <div className="tiny muted">{[shortDate(t.date), category && accountLabel(ledger, category), category && !fromBank(t) && 'Added by hand'].filter(Boolean).join(' · ')}</div>
                     <AlikeNote alike={alikes.get(t.id)} />
                   </div>
                   <span className={`amt ${amt < 0 ? 'good' : ''}`}>{amt < 0 ? `−${formatUSD(-amt)}` : formatUSD(amt)}</span>

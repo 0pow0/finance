@@ -17,7 +17,7 @@ import {
   type WrappedKey,
 } from './crypto';
 import { assertLedger, newLedger, type Ledger } from './ledger';
-import type { PasskeyVia } from './passkey';
+import { PasskeyUnsupportedError, type PasskeyVia } from './passkey';
 import { todayISO } from './dates';
 
 export interface VaultRecord {
@@ -195,10 +195,7 @@ export class Session {
   }
 
   async disablePasskey(): Promise<void> {
-    const latest = (await loadVault()) ?? this.record;
-    const { passkey: _removed, ...rest } = latest;
-    this.record = rest as VaultRecord;
-    await storeVault(this.record);
+    this.record = await dropPasskey(this.record);
   }
 
   async revealRecoveryKey(passphrase: string): Promise<string> {
@@ -280,12 +277,23 @@ export async function resetPassphrase(recoveryKey: string, newPassphrase: string
   return Session.open(raw, updated);
 }
 
-/** Unlock with Face ID. `getSecret` uses the passkey (asking for Face ID). */
+/** Forget this phone's passkey. Returns what is stored now. */
+async function dropPasskey(record: VaultRecord): Promise<VaultRecord> {
+  const { passkey: _removed, ...rest } = (await loadVault()) ?? record;
+  await storeVault(rest);
+  return rest;
+}
+
+/** Unlock with Face ID. `getSecret` uses the passkey (asking for Face ID). One that can't do it is forgotten. */
 export async function unlockWithPasskey(
   getSecret: (credentialId: string, salt: string, via: PasskeyVia) => Promise<Uint8Array<ArrayBuffer>>,
 ): Promise<Session> {
   const record = await loadVault();
   if (!record?.passkey) throw new Error('Face ID isn’t set up on this phone.');
   const { credentialId, salt, via = 'prf', wrapped } = record.passkey;
-  return Session.open(await unwrapWithSecret(wrapped, await getSecret(credentialId, salt, via)), record);
+  const secret = await getSecret(credentialId, salt, via).catch(async (e) => {
+    if (e instanceof PasskeyUnsupportedError) await dropPasskey(record);
+    throw e;
+  });
+  return Session.open(await unwrapWithSecret(wrapped, secret), record);
 }

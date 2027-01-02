@@ -96,6 +96,22 @@ describe('Face ID (passkey) unlock', () => {
     await expect(unlockWithPasskey(async () => secret)).rejects.toThrow(/isn’t set up/);
   });
 
+  it('forgets a passkey that can’t unlock the app, so that a new one can be set up', async () => {
+    const { unlockWithPasskey } = await import('./vault');
+    const { PasskeyUnsupportedError } = await import('./passkey');
+    const { session } = await createVault('passphrase for face id');
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    await session.enablePasskey('passphrase for face id', { credentialId: 'cred1', salt: 'salt1', via: 'handle', secret });
+
+    // A closed window is no reason to forget it.
+    await expect(unlockWithPasskey(async () => { throw new DOMException('closed', 'NotAllowedError'); })).rejects.toThrow('closed');
+    expect((await loadVault())?.passkey).toBeDefined();
+
+    await expect(unlockWithPasskey(async () => { throw new PasskeyUnsupportedError('no secret'); })).rejects.toThrow('no secret');
+    expect((await loadVault())?.passkey).toBeUndefined();
+    expect((await unlockVault('passphrase for face id')).hasPasskey).toBe(false);
+  });
+
   it('keeps opening phones that turned it on before 0.14.1', async () => {
     const { unlockWithPasskey } = await import('./vault');
     const { session } = await createVault('passphrase for face id');

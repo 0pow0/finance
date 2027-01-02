@@ -45,18 +45,16 @@ describe('passkeys', () => {
   });
 
   it('works with a password manager that has no secret to give (Bitwarden)', async () => {
-    const { asked, userIds } = phone();
+    const { asked } = phone();
     const made = await createPasskey('Test');
-    expect(made).toMatchObject({ via: 'handle', secret: undefined });
-    const secret = await passkeySecret(made.credentialId, made.salt, made.via);
-    expect(secret).toHaveLength(32);
-    expect(secret).toEqual(userIds.get(made.credentialId));
-    expect(await passkeySecret(made.credentialId, made.salt, made.via)).toEqual(secret);
+    expect(made.via).toBe('handle');
+    expect(made.secret).toHaveLength(32);
+    expect(await passkeySecret(made.credentialId, made.salt, made.via)).toEqual(made.secret);
 
-    // Every passkey has its own, and what stays on the phone doesn't tell it.
+    // Every passkey has its own.
     const other = await createPasskey('Test');
-    expect(await passkeySecret(other.credentialId, other.salt, other.via)).not.toEqual(secret);
-    expect(JSON.stringify(made)).not.toContain(toB64(secret));
+    expect(other.secret).not.toEqual(made.secret);
+    expect(await passkeySecret(other.credentialId, other.salt, other.via)).toEqual(other.secret);
     expect(asked.create.every((o) => o.authenticatorSelection?.userVerification === 'required')).toBe(true);
     expect(asked.get.every((o) => o.userVerification === 'required')).toBe(true);
   });
@@ -66,7 +64,7 @@ describe('passkeys', () => {
     const made = await createPasskey('Test');
     const later = phone({ prf: true });
     later.userIds.set(made.credentialId, userIds.get(made.credentialId)!);
-    expect(await passkeySecret(made.credentialId, made.salt, made.via)).toEqual(userIds.get(made.credentialId));
+    expect(await passkeySecret(made.credentialId, made.salt, made.via)).toEqual(made.secret);
   });
 
   it('says so when a passkey gives nothing', async () => {

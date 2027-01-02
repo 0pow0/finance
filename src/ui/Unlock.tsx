@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { describePasskeyError, passkeySecret } from '../lib/passkey';
+import { describePasskeyError, passkeySecret, PasskeyUnsupportedError } from '../lib/passkey';
 import { checkPassphrase, eraseVault, loadVault, resetPassphrase, unlockVault, unlockWithPasskey, type Session } from '../lib/vault';
 import { Icon } from './looks';
 import { useConfirm } from './confirm';
@@ -55,6 +55,7 @@ export function Unlock({ auto, onReady, onErased }: {
     try {
       ready.current(await unlockWithPasskey(passkeySecret));
     } catch (e) {
+      if (e instanceof PasskeyUnsupportedError) setHasFaceId(false); // after the passphrase, the app offers a new one
       // Nobody tapped anything, so closing Face ID's window is no error: the button is right there.
       if (!byItself || !['NotAllowedError', 'AbortError'].includes((e as Error).name)) setError(describePasskeyError(e));
     } finally {

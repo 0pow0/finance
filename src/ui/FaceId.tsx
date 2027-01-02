@@ -70,7 +70,7 @@ export function FaceIdSheet({ session, known, onClose, onNever, onDone }: {
         </button>
         {known && <button type="button" className="btn link block" onClick={onNever}>Not now</button>}
         {!created && (
-          <p className="tiny muted center">It saves a passkey, in Apple Passwords or a password manager like Bitwarden.</p>
+          <p className="tiny muted center">It saves a passkey in Apple Passwords, Bitwarden or similar.</p>
         )}
       </form>
     </Sheet>

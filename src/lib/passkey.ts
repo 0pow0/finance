@@ -17,11 +17,11 @@ const HANDLE_BYTES = 32;
 /** Long enough to unlock a password manager first. */
 const TIMEOUT = 300_000;
 
-/** This phone, or this passkey, can't do it. Trying the same again won't help. */
+/** This passkey can't unlock the app. Only a new one helps. */
 export class PasskeyUnsupportedError extends Error {}
 
 const noPasskeys = () =>
-  new PasskeyUnsupportedError('This phone can’t use Face ID for the app yet. Update iOS, and open the app from its Home Screen icon.');
+  new Error('This phone can’t use Face ID for the app yet. Update iOS, and open the app from its Home Screen icon.');
 const noSecret = () =>
   new PasskeyUnsupportedError('This passkey doesn’t unlock the app. Set up Face ID again, and save the passkey to Apple Passwords this time.');
 
@@ -58,18 +58,19 @@ function bytes(x: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
 
 /**
  * Create a passkey on this phone (asks for Face ID). Returns its id and salt and how it gives its secret, plus
- * the secret if the phone gives it at creation. iPhones usually don't: then call passkeySecret() from a second
- * tap. That also shows that the passkey works before anyone relies on it.
+ * the secret if it's known by now. With "prf", iPhones usually tell it only when the passkey is used: then call
+ * passkeySecret() from a second tap.
  */
 export async function createPasskey(displayName: string): Promise<{
   credentialId: string; salt: string; via: PasskeyVia; secret?: Uint8Array<ArrayBuffer>;
 }> {
   if (!passkeysAvailable()) throw noPasskeys();
   const salt = random(32);
+  const handle = random(HANDLE_BYTES);
   const cred = (await navigator.credentials.create({
     publicKey: {
       rp: { name: 'Household Ledger' },
-      user: { id: random(HANDLE_BYTES), name: 'household-ledger', displayName },
+      user: { id: handle, name: 'household-ledger', displayName },
       challenge: random(32),
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { residentKey: 'required', userVerification: 'required', authenticatorAttachment: 'platform' },
@@ -83,8 +84,7 @@ export async function createPasskey(displayName: string): Promise<{
   return {
     credentialId: toB64(new Uint8Array(cred.rawId)),
     salt: toB64(salt),
-    via: first || prf?.enabled ? 'prf' : 'handle',
-    secret: first ? bytes(first) : undefined,
+    ...(first || prf?.enabled ? { via: 'prf', secret: first && bytes(first) } : { via: 'handle', secret: handle }),
   };
 }
 

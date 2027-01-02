@@ -27,10 +27,19 @@ function cspPlugin(): Plugin {
   };
 }
 
+/** The first paint waits for the app, which knows if this phone is set to light or dark. Otherwise it could flash in the other one. */
+function firstPaintPlugin(): Plugin {
+  return {
+    name: 'first-paint',
+    apply: 'build',
+    transformIndexHtml: { order: 'post', handler: (html) => html.replace('<script type="module"', '<script type="module" blocking="render"') },
+  };
+}
+
 export default defineConfig({
   // Relative paths so the app works under https://<user>.github.io/<repo>/
   base: './',
-  plugins: [react(), cspPlugin()],
+  plugins: [react(), cspPlugin(), firstPaintPlugin()],
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   build: { sourcemap: false, assetsInlineLimit: 0 },
   test: { environment: 'node' },

@@ -2,7 +2,10 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './ui/App';
 import { ConfirmProvider } from './ui/confirm';
+import { chosenTheme, showTheme } from './ui/theme';
 import './ui/styles.css';
+
+showTheme(chosenTheme());
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

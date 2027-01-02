@@ -12,6 +12,7 @@ import { Sheet, categoryGroup, readFileText, saveFile } from './common';
 import { useConfirm } from './confirm';
 import { FaceIdSheet } from './FaceId';
 import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, cardParts } from './looks';
+import { chooseTheme, chosenTheme } from './theme';
 import { describeStatus, timeAgo, type SyncControls } from './useSync';
 import { importedCount, removeUnreviewedImports } from '../lib/importer';
 
@@ -66,6 +67,7 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
 }) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const ask = useConfirm();
+  const [theme, setTheme] = useState(chosenTheme);
   const [showHidden, setShowHidden] = useState(false);
   const [, setFaceIdTick] = useState(0); // re-render after Face ID changes
   const cardAccounts = ledger.accounts.filter((a) => isCard(a.name) && !a.deleted);
@@ -115,6 +117,18 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
         )}
         <Item icon="bank" color="#22a06b" label="Bank accounts" onClick={() => setPage('bank')}
           value={ledger.lastImportAt ? `Updated ${timeAgo(ledger.lastImportAt)}` : on ? 'Waiting for data' : 'Needs sync'} />
+      </div>
+
+      <h3>Appearance</h3>
+      <div className="seg" role="group" aria-label="Appearance">
+        {([['auto', 'phone', 'Auto'], ['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']] as const).map(([value, icon, label]) => (
+          <button key={value} className={theme === value ? 'on' : ''} aria-pressed={theme === value} onClick={() => {
+            chooseTheme(value);
+            setTheme(value);
+          }}>
+            <Icon name={icon} />{label}
+          </button>
+        ))}
       </div>
 
       <h3>Security</h3>

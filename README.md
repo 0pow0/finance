@@ -18,6 +18,7 @@ exported and checked with standard tools.
 - Export to / import from a Beancount file
 - Works offline and installs to the iPhone Home Screen
 - Unlocks with Face ID (a passkey), next to the passphrase
+- Light or dark: follows the iPhone, or is chosen on each phone
 
 - Encrypted sync between both phones through a private GitHub repo (merges edits from both phones)
 - Daily automatic Chase & Amex import (SimpleFIN + scheduled job), auto-categorized, with a review

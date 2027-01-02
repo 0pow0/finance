@@ -1,5 +1,8 @@
 import { addMonths, monthOf } from './dates';
-import { isCategory, ownerMap, sortedTransactions, txnOwner, type BudgetEntry, type BudgetMode, type Ledger, type Transaction } from './ledger';
+import {
+  ALL_SPENDING, isCategory, ownerMap, sortedTransactions, txnOwner,
+  type BudgetEntry, type BudgetMode, type Ledger, type Transaction,
+} from './ledger';
 import type { Cents } from './money';
 
 export interface BudgetRow {
@@ -18,6 +21,8 @@ export interface BudgetRow {
 
 export interface MonthReport {
   month: string;
+  /** The budget for all spending, if there is one. It is on top of the categories' own, and not in `rows`. */
+  total?: BudgetRow;
   rows: BudgetRow[];
   /** Spending in categories that have no budget (or under no budgeted parent). */
   unbudgeted: Array<{ account: string; spent: Cents }>;
@@ -40,6 +45,7 @@ export function spendingByMonth(ledger: Ledger): Map<string, Map<string, Cents>>
   return out;
 }
 
+/** An amount is in the budget of its category and in those above it. */
 const within = (account: string, parent: string) => account === parent || account.startsWith(parent + ':');
 
 function spentIn(spending: Map<string, Map<string, Cents>>, month: string, account: string): Cents {
@@ -55,27 +61,36 @@ export function entryFor(budgets: BudgetEntry[], account: string, month: string)
   return found;
 }
 
+/** $0 that starts fresh every month is how a budget is stopped. */
+const stopped = (b: BudgetEntry) => b.amount === 0 && b.mode === 'fixed';
+
+/** Like `entryFor`, but nothing once the budget was stopped. */
+export function budgetFor(budgets: BudgetEntry[], account: string, month: string): BudgetEntry | undefined {
+  const entry = entryFor(budgets, account, month);
+  return entry && !stopped(entry) ? entry : undefined;
+}
+
+function budgetRow(budgets: BudgetEntry[], spending: Map<string, Map<string, Cents>>, account: string, month: string): BudgetRow | undefined {
+  if (!budgetFor(budgets, account, month)) return undefined;
+  const first = budgets.filter((b) => b.account === account).map((b) => b.from).sort()[0];
+  let carried = 0;
+  let row: BudgetRow | undefined;
+  for (let m = first; m <= month; m = addMonths(m, 1)) {
+    const entry = entryFor(budgets, account, m)!;
+    const c = entry.mode === 'rollover' ? carried : 0;
+    const spent = spentIn(spending, m, account);
+    const available = entry.amount + c;
+    row = { account, mode: entry.mode, assigned: entry.amount, carried: c, available, spent, remaining: available - spent };
+    carried = entry.mode === 'rollover' ? row.remaining : 0;
+  }
+  return row;
+}
+
 export function budgetReport(ledger: Ledger, month: string): MonthReport {
   const spending = spendingByMonth(ledger);
-  const budgeted = [...new Set(ledger.budgets.map((b) => b.account))].sort();
-  const rows: BudgetRow[] = [];
-
-  for (const account of budgeted) {
-    const first = ledger.budgets.filter((b) => b.account === account).map((b) => b.from).sort()[0];
-    if (first > month) continue;
-    let carried = 0;
-    let row: BudgetRow | undefined;
-    for (let m = first; m <= month; m = addMonths(m, 1)) {
-      const entry = entryFor(ledger.budgets, account, m)!;
-      const c = entry.mode === 'rollover' ? carried : 0;
-      const spent = spentIn(spending, m, account);
-      const available = entry.amount + c;
-      row = { account, mode: entry.mode, assigned: entry.amount, carried: c, available, spent, remaining: available - spent };
-      carried = entry.mode === 'rollover' ? row.remaining : 0;
-    }
-    // A budget set to $0 in fixed mode is treated as removed.
-    if (row && !(row.assigned === 0 && row.mode === 'fixed' && row.carried === 0 && row.spent === 0)) rows.push(row);
-  }
+  const rows = [...new Set(ledger.budgets.map((b) => b.account))].sort()
+    .filter((account) => account !== ALL_SPENDING)
+    .flatMap((account) => budgetRow(ledger.budgets, spending, account, month) ?? []);
 
   // Only the most specific budgeted ancestor counts a posting, so totals don't double count.
   const active = rows.map((r) => r.account);
@@ -89,6 +104,7 @@ export function budgetReport(ledger: Ledger, month: string): MonthReport {
 
   return {
     month,
+    total: budgetRow(ledger.budgets, spending, ALL_SPENDING, month),
     rows,
     unbudgeted: [...unbudgetedMap]
       .filter(([, v]) => v !== 0)
@@ -97,6 +113,13 @@ export function budgetReport(ledger: Ledger, month: string): MonthReport {
     totalSpent,
     totalAvailable: topLevel.reduce((s, r) => s + r.available, 0),
   };
+}
+
+/** What a month usually costs: the average of the three months before `month`, as far as there is any spending in them. */
+export function usualSpending(ledger: Ledger, month: string): (account: string) => Cents {
+  const spending = spendingByMonth(ledger);
+  const months = [1, 2, 3].map((n) => addMonths(month, -n)).filter((m) => spending.has(m));
+  return (account) => (months.length ? Math.round(months.reduce((s, m) => s + spentIn(spending, m, account), 0) / months.length) : 0);
 }
 
 /** Spending per category in a month, optionally only one person's (by card owner). */

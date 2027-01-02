@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { budgetReport, categorySpending, spendingByPerson } from './budget';
+import { budgetFor, budgetReport, categoryEntries, categorySpending, spendingByPerson, usualSpending } from './budget';
 import {
-  SHARED, addAccount, newLedger, renamePerson, setBudget, setPeople, simpleTxn, updateAccount, upsertTransaction, type Ledger,
+  ALL_SPENDING, SHARED, addAccount, newLedger, renamePerson, setBudget, setPeople, simpleTxn, updateAccount, upsertTransaction, type Ledger,
 } from './ledger';
 
 const CARD = 'Liabilities:CreditCard:Chase';
@@ -61,6 +61,68 @@ describe('budgets', () => {
   });
 });
 
+
+describe('the budget for all spending', () => {
+  const start = () => {
+    let l = setBudget(newLedger('2026-01-01'), { account: ALL_SPENDING, from: '2026-01', amount: 300000, mode: 'fixed' });
+    l = spend(l, '2026-01-05', GROC, 40000);
+    l = spend(l, '2026-01-06', DINE, 15000);
+    return spend(l, '2026-01-07', 'Expenses:Shopping:General', -5000); // a refund
+  };
+
+  it('counts every category, and leaves the lists of the categories as they are', () => {
+    const l = setBudget(start(), { account: GROC, from: '2026-01', amount: 50000, mode: 'fixed' });
+    const report = budgetReport(l, '2026-01');
+    expect(report.total).toMatchObject({ assigned: 300000, available: 300000, spent: 50000, remaining: 250000 });
+    expect(report.total!.spent).toBe(report.totalSpent);
+    expect(report.rows.map((r) => r.account)).toEqual([GROC]);
+    expect(report.totalAvailable).toBe(50000);
+    expect(report.unbudgeted).toEqual([
+      { account: DINE, spent: 15000 }, { account: 'Expenses:Shopping:General', spent: -5000 },
+    ]);
+    expect(categoryEntries(l, ALL_SPENDING, '2026-01', { sub: true })).toHaveLength(3);
+  });
+
+  it('is there only from its first month until it is stopped', () => {
+    let l = setBudget(start(), { account: ALL_SPENDING, from: '2026-03', amount: 0, mode: 'fixed' });
+    l = spend(l, '2026-03-02', GROC, 1000);
+    expect(budgetReport(l, '2025-12').total).toBeUndefined();
+    expect(budgetReport(l, '2026-02').total).toMatchObject({ spent: 0, remaining: 300000 });
+    expect(budgetReport(l, '2026-03').total).toBeUndefined();
+  });
+});
+
+describe('a stopped budget', () => {
+  it('no longer counts, also in a month with spending, and can be set again', () => {
+    let l = setBudget(newLedger('2026-01-01'), { account: GROC, from: '2026-01', amount: 50000, mode: 'rollover' });
+    l = setBudget(l, { account: GROC, from: '2026-02', amount: 0, mode: 'fixed' });
+    l = spend(l, '2026-02-10', GROC, 7000);
+    const feb = budgetReport(l, '2026-02');
+    expect(feb.rows).toEqual([]);
+    expect(feb.totalAvailable).toBe(0);
+    expect(feb.unbudgeted).toEqual([{ account: GROC, spent: 7000 }]);
+    expect(budgetFor(l.budgets, GROC, '2026-02')).toBeUndefined();
+
+    l = setBudget(l, { account: GROC, from: '2026-03', amount: 60000, mode: 'rollover' });
+    // What was left in January is gone: the budget was stopped in between.
+    expect(budgetReport(l, '2026-03').rows).toMatchObject([{ assigned: 60000, carried: 0 }]);
+  });
+});
+
+describe('what a month usually costs', () => {
+  it('is the average of up to three months before it', () => {
+    let l = newLedger('2026-01-01');
+    expect(usualSpending(l, '2026-04')(GROC)).toBe(0);
+    l = spend(l, '2025-12-31', GROC, 999999); // too long ago
+    l = spend(l, '2026-02-10', GROC, 30000);
+    l = spend(l, '2026-03-10', DINE, 9000); // a month without groceries counts too
+    l = spend(l, '2026-04-01', GROC, 888888); // the month itself doesn't
+    const usual = usualSpending(l, '2026-04');
+    expect(usual(GROC)).toBe(15000);
+    expect(usual('Expenses:Food')).toBe(19500);
+    expect(usual(ALL_SPENDING)).toBe(19500);
+  });
+});
 
 describe('per-person spending', () => {
   it('splits spending by card owner', () => {

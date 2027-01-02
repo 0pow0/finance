@@ -8,6 +8,7 @@ import { addDays } from './dates';
 import { notPosted, on } from './doubles';
 import { centsToDecimal, parseCents } from './money';
 import {
+  ALL_SPENDING,
   LEDGER_VERSION,
   isCard,
   isValidAccountName,
@@ -105,7 +106,9 @@ export function toBeancount(ledger: Ledger): string {
   out.push('');
 
   for (const b of ledger.budgets) {
-    out.push(`${b.from}-01 custom "budget" ${b.account} "monthly" ${centsToDecimal(b.amount)} ${ledger.currency}`);
+    // "Expenses" alone is no account in Beancount, so the budget for all spending has a name of its own.
+    const what = b.account === ALL_SPENDING ? '"total-budget"' : `"budget" ${b.account}`;
+    out.push(`${b.from}-01 custom ${what} "monthly" ${centsToDecimal(b.amount)} ${ledger.currency}`);
     out.push(`  mode: ${quote(b.mode)}`);
   }
   if (ledger.budgets.length) out.push('');
@@ -159,7 +162,7 @@ const OPEN_RE = new RegExp(String.raw`^(${DATE})\s+open\s+(\S+)(?:\s+([A-Z,]+))?
 const CLOSE_RE = new RegExp(String.raw`^(${DATE})\s+close\s+(\S+)\s*$`);
 const TXN_RE = new RegExp(String.raw`^(${DATE})\s+(\*|!|txn)\s*((?:${STR}\s*){0,2})((?:\s*[#^][^\s]+)*)\s*$`);
 const BUDGET_RE = new RegExp(
-  String.raw`^(${DATE})\s+custom\s+"budget"\s+(\S+)\s+"monthly"\s+(-?[\d,]+(?:\.\d+)?)\s+([A-Z]+)\s*$`,
+  String.raw`^(${DATE})\s+custom\s+(?:"total-budget"|"budget"\s+(\S+))\s+"monthly"\s+(-?[\d,]+(?:\.\d+)?)\s+([A-Z]+)\s*$`,
 );
 const BALANCE_RE = new RegExp(String.raw`^(${DATE})\s+balance\s+(\S+)\s+(-?[\d,]*\.?\d+)\s+([A-Z]+)\s*$`);
 const META_RE = new RegExp(String.raw`^\s+([a-z][A-Za-z0-9_-]*):\s*(.*?)\s*$`);
@@ -238,7 +241,7 @@ export function fromBeancount(text: string): Ledger {
       const acct = accounts.get(m[2]);
       if (acct) acct.closed = true;
     } else if ((m = BUDGET_RE.exec(b.head))) {
-      const [, date, account, amount, cur] = m;
+      const [, date, account = ALL_SPENDING, amount, cur] = m;
       if (cur !== 'USD') throw new BeancountParseError(b.line, `Only USD is supported (found ${cur})`);
       const cents = parseCents(amount);
       if (cents === null) throw new BeancountParseError(b.line, `Bad amount ${amount}`);

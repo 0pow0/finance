@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { fromBeancount, toBeancount } from './beancount';
-import { newLedger, setBudget, simpleTxn, upsertTransaction, type Ledger } from './ledger';
+import { ALL_SPENDING, newLedger, setBudget, simpleTxn, upsertTransaction, type Ledger } from './ledger';
 import { beanCheck, hasBeanCheck } from './testing';
 
 function sample(): Ledger {
   let l = newLedger('2026-10-01');
   l = setBudget(l, { account: 'Expenses:Food:Groceries', from: '2026-10', amount: 60000, mode: 'rollover' });
   l = setBudget(l, { account: 'Expenses:Food:Dining', from: '2026-10', amount: 25050, mode: 'fixed' });
+  l = setBudget(l, { account: ALL_SPENDING, from: '2026-10', amount: 500000, mode: 'fixed' });
   l = upsertTransaction(l, simpleTxn({
     date: '2026-10-03', payee: 'Trader Joe\'s', narration: 'weekly "big" shop \\ snacks',
     amount: 8423, card: 'Liabilities:CreditCard:Chase', category: 'Expenses:Food:Groceries',

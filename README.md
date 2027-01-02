@@ -11,7 +11,7 @@ exported and checked with standard tools.
 
 - Add purchases and refunds (amount, where, category, card, date, note)
 - Remembers the category and card you last used for each payee
-- Monthly budgets per category, **rollover** (leftover/overspending carries to next month) or **fixed**
+- Monthly budgets for all spending, for each category, or both: **fixed**, or **rollover** (leftover/overspending carries to next month)
 - Home dashboard: spent this month, what's left in each budget, unbudgeted spending
 - Activity list with search and card filters
 - Encrypted backup download and restore; set up a second phone from the household key

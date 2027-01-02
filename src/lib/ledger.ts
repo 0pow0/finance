@@ -229,7 +229,11 @@ export function newId(): string {
   return crypto.randomUUID();
 }
 
+/** Every category is under this one, so a budget for it is a budget for all spending. */
+export const ALL_SPENDING = 'Expenses';
+
 export function accountLabel(ledger: Ledger, name: string): string {
+  if (name === ALL_SPENDING) return 'All spending';
   return ledger.accounts.find((a) => a.name === name)?.label ?? name.split(':').slice(1).join(' › ');
 }
 

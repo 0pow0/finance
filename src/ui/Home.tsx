@@ -2,13 +2,15 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { lookAlikes, type Alike, type CardBalance } from '../lib/balances';
 import { bankView, fromBank, handEntered, isPendingTxn, livePending, pendingSpent } from '../lib/bankview';
 import { cardInfo, cardTitle, countedOnce, groupByOwner } from '../lib/cards';
-import { budgetReport, categoryEntries, categorySpending, entryFor, spendingByPerson, type BudgetRow } from '../lib/budget';
+import {
+  budgetFor, budgetReport, categoryEntries, categorySpending, spendingByPerson, usualSpending, type BudgetRow,
+} from '../lib/budget';
 import { addMonths, monthLabel, monthOf, todayISO } from '../lib/dates';
 import {
-  SHARED, accountLabel, isAccountUsed, isCard, isCategory, setBudget, sortedTransactions, txnSides, updateAccount,
+  ALL_SPENDING, SHARED, accountLabel, isAccountUsed, isCard, isCategory, setBudget, sortedTransactions, txnSides, updateAccount,
   type BudgetMode, type Ledger, type Transaction,
 } from '../lib/ledger';
-import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
+import { centsToDecimal, formatUSD, parseCents, type Cents } from '../lib/money';
 import { cardChecks } from '../lib/settle';
 import { CardCheck } from './CardCheck';
 import { AlikeNote, Sheet, categories, shortDate } from './common';
@@ -47,11 +49,13 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
   const views = [...people, ...(hasShared ? [SHARED] : [])];
   const current = person && views.includes(person) ? person : null;
   const shown = current ? balances.filter((c) => c.account.owner === current) : balances;
-  const [editing, setEditing] = useState<{ account?: string } | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editingAll, setEditingAll] = useState(false);
   const thisMonth = monthOf(todayISO());
   // A budget inside another one is in that one's numbers already.
   const topRows = report.rows.filter((r) => !report.rows.some((p) => p.account !== r.account && r.account.startsWith(p.account + ':')));
-  const left = report.totalAvailable - topRows.reduce((s, r) => s + r.spent, 0);
+  const left = report.total ? report.total.remaining : report.totalAvailable - topRows.reduce((s, r) => s + r.spent, 0);
+  const budgets = report.total ? [report.total, ...report.rows] : report.rows;
   const included = [pending !== 0 && `${formatUSD(pending)} pending`, kept !== 0 && `${formatUSD(kept)} added by hand`].filter(Boolean);
 
   return (
@@ -91,10 +95,12 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
             : <p className="tiny muted">No cards assigned yet (Settings → Cards).</p>}
         </TotalCard>
       ) : (
-        <TotalCard label="Spent" total={report.totalSpent} parts={[...topRows, ...report.unbudgeted]}>
-          {report.rows.length > 0 && (
+        <TotalCard label="Spent" total={report.totalSpent} parts={[...topRows, ...report.unbudgeted]} budget={report.total}>
+          {budgets.length > 0 && (
             <div className="spread">
-              <span className="muted small">{left < 0 ? 'Over budget' : 'Left in budgets'}</span>
+              <span className="muted small">
+                {left < 0 ? 'Over budget' : report.total ? `Left of ${formatUSD(report.total.available)}` : 'Left in budgets'}
+              </span>
               <span className={`mid-number ${left < 0 ? 'bad' : 'good'}`}>{formatUSD(Math.abs(left))}</span>
             </div>
           )}
@@ -126,15 +132,15 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
 
       <div className="section-head">
         <h3>Budgets</h3>
-        <button className="btn link small-link" onClick={() => setEditing({})}>+ Add budget</button>
+        <button className="btn link small-link" onClick={() => setEditingAll(true)}>{budgets.length ? 'Edit' : 'Set budgets'}</button>
       </div>
-      {report.rows.length === 0 ? (
+      {budgets.length === 0 ? (
         <div className="card muted small">
-          No budgets yet. Add one for a category like Groceries or Dining to see how much is left each month.
+          No budgets yet. Set one for all your spending, one for each category, or both, to see how much is left each month.
         </div>
       ) : (
         <div className="list">
-          {report.rows.map((r) => <BudgetLine key={r.account} ledger={ledger} row={r} onClick={() => setViewing(r.account)} />)}
+          {budgets.map((r) => <BudgetLine key={r.account} ledger={ledger} row={r} onClick={() => setViewing(r.account)} />)}
         </div>
       )}
 
@@ -166,38 +172,47 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
 
       {viewing && (
         <CategorySheet ledger={view} alikes={alikes} account={viewing} month={month} person={current}
-          budgeted={!current && report.rows.some((r) => r.account === viewing)}
+          budgeted={!current && budgets.some((r) => r.account === viewing)}
           onClose={() => setViewing(null)}
           onOpenTxn={(t) => { setViewing(null); onOpenTxn(t); }}
-          onEditBudget={() => { setEditing({ account: viewing }); setViewing(null); }} />
+          onEditBudget={() => { setEditing(viewing); setViewing(null); }} />
       )}
 
       {editing && (
-        <BudgetEditor ledger={ledger} account={editing.account} month={month}
+        <BudgetEditor ledger={ledger} account={editing} month={month}
           onClose={() => setEditing(null)}
           onSave={(l) => { onChange(l); setEditing(null); }} />
+      )}
+
+      {editingAll && (
+        <BudgetsSheet ledger={ledger} view={view} month={month}
+          onClose={() => setEditingAll(false)}
+          onSave={(l) => { onChange(l); setEditingAll(false); }} />
       )}
     </div>
   );
 }
 
-/** What was spent in the month, and a strip that shows what it went to. */
-function TotalCard({ label, total, parts, children }: {
+/** What was spent in the month, and a strip that shows what it went to. With a budget the strip fills up towards it. */
+function TotalCard({ label, total, parts, budget, children }: {
   label: string;
   total: number;
   parts: Array<{ account: string; spent: number }>;
+  budget?: BudgetRow;
   children: ReactNode;
 }) {
   const sorted = parts.filter((p) => p.spent > 0).sort((a, b) => b.spent - a.spent);
+  const room = budget ? Math.max(0, budget.remaining) : 0;
   return (
     <div className="card total-card stack">
       <div>
         <p className="muted small">{label}</p>
         <p className="big-number">{formatUSD(total)}</p>
       </div>
-      {sorted.length > 1 && (
+      {(sorted.length > 1 || budget) && (
         <div className="split" aria-hidden>
           {sorted.map((p) => <span key={p.account} style={{ ...colored(categoryLook(p.account).color), flexGrow: p.spent }} />)}
+          {room > 0 && <i style={{ flexGrow: room }} />}
         </div>
       )}
       {children}
@@ -228,42 +243,107 @@ function BudgetLine({ ledger, row, onClick }: { ledger: Ledger; row: BudgetRow; 
   );
 }
 
-function BudgetEditor({ ledger, account, month, onSave, onClose }: {
+/** "600" instead of "600.00", as you would type it. */
+const typedAmount = (c: Cents) => centsToDecimal(c).replace(/\.00$/, '');
+const wholeUSD = (c: Cents) => formatUSD(Math.round(c / 100) * 100).replace(/\.00$/, '');
+
+const AMOUNT = {
+  inputMode: 'decimal', pattern: String.raw`\s*\$?\d[\d,]*(\.\d{0,2})?\s*`, title: 'An amount like 500 or 120.50',
+} as const;
+
+/** Every budget in one place: one for all spending, and one for each category. */
+function BudgetsSheet({ ledger, view, month, onSave, onClose }: {
   ledger: Ledger;
-  account?: string;
+  /** What counts as spending, for what a month usually costs. */
+  view: Ledger;
   month: string;
   onSave: (l: Ledger) => void;
   onClose: () => void;
 }) {
-  const existing = account ? entryFor(ledger.budgets, account, month) : undefined;
-  const [acct, setAcct] = useState(account ?? '');
-  const [amount, setAmount] = useState(existing ? centsToDecimal(existing.amount) : '');
-  const [mode, setMode] = useState<BudgetMode>(existing?.mode ?? 'rollover');
-  const [error, setError] = useState('');
-  const budgeted = new Set(ledger.budgets.map((b) => b.account));
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const usual = useMemo(() => usualSpending(view, month), [view, month]);
+  const current = (a: string) => budgetFor(ledger.budgets, a, month);
+  // The ones you spend most on come first.
+  const names = useMemo(() => {
+    const open = categories(ledger).map((c) => c.name);
+    const budgeted = ledger.budgets.map((b) => b.account).filter((a) => a !== ALL_SPENDING && budgetFor(ledger.budgets, a, month));
+    return [...new Set([...open, ...budgeted])].sort((a, b) => usual(b) - usual(a) || accountLabel(ledger, a).localeCompare(accountLabel(ledger, b)));
+  }, [ledger, month, usual]);
 
-  function save(remove = false) {
-    const cents = remove ? 0 : parseCents(amount);
-    if (!acct) return setError('Pick a category.');
+  const text = (a: string) => typed[a] ?? (current(a) ? typedAmount(current(a)!.amount) : '');
+  /** An empty field is no budget. */
+  const cents = (a: string) => parseCents(text(a)) ?? 0;
+  const set = names.filter((a) => cents(a) > 0);
+  // A budget inside another one is in that one's amount already.
+  const sum = set.filter((a) => !set.some((b) => a.startsWith(b + ':'))).reduce((s, a) => s + cents(a), 0);
+  const all = cents(ALL_SPENDING);
+
+  function save() {
+    let next = ledger;
+    for (const a of Object.keys(typed)) {
+      const old = current(a);
+      if (cents(a) === (old?.amount ?? 0)) continue;
+      next = setBudget(next, { account: a, from: month, amount: cents(a), mode: cents(a) && old ? old.mode : 'fixed' });
+    }
+    onSave(next);
+  }
+
+  const line = (a: string) => (
+    <label className="row budget" key={a}>
+      <CategoryIcon account={a} />
+      <span className="grow">
+        <span className="title">{accountLabel(ledger, a)}</span>
+        {usual(a) > 0 && <span className="tiny muted">Usually {wholeUSD(usual(a))}</span>}
+      </span>
+      <input className="input" {...AMOUNT} placeholder="None" value={text(a)}
+        onChange={(e) => setTyped({ ...typed, [a]: e.target.value })} />
+    </label>
+  );
+
+  return (
+    <Sheet title="Monthly budgets" onClose={onClose} action={<button className="btn link" form="budgets">Save</button>}>
+      <form id="budgets" className="stack" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <div className="list">{line(ALL_SPENDING)}</div>
+        <div className="section-head">
+          <h3>Categories</h3>
+          {sum > 0 && <span className="small muted">{all > 0 ? `${wholeUSD(sum)} of ${wholeUSD(all)}` : `${wholeUSD(sum)} in all`}</span>}
+        </div>
+        <div className="list">{names.map(line)}</div>
+        <p className="tiny muted">
+          From {monthLabel(month)} on, every month starts with these amounts. To carry over what’s left, open a budget and choose Roll over.
+        </p>
+        <button className="btn primary block">Save budgets</button>
+      </form>
+    </Sheet>
+  );
+}
+
+/** One budget, and what happens to what's left of it. */
+function BudgetEditor({ ledger, account, month, onSave, onClose }: {
+  ledger: Ledger;
+  account: string;
+  month: string;
+  onSave: (l: Ledger) => void;
+  onClose: () => void;
+}) {
+  const existing = budgetFor(ledger.budgets, account, month);
+  const [amount, setAmount] = useState(existing ? typedAmount(existing.amount) : '');
+  const [mode, setMode] = useState<BudgetMode>(existing?.mode ?? 'fixed');
+  const [error, setError] = useState('');
+
+  function save(stop = false) {
+    const cents = stop ? 0 : parseCents(amount);
     if (cents === null || cents < 0) return setError('Enter a monthly amount.');
-    onSave(setBudget(ledger, { account: acct, from: month, amount: cents, mode: remove ? 'fixed' : mode }));
+    onSave(setBudget(ledger, { account, from: month, amount: cents, mode: stop ? 'fixed' : mode }));
   }
 
   return (
     <Sheet title={existing ? 'Edit budget' : 'New budget'} onClose={onClose}>
       <div className="stack">
-        <label className="field">
-          <span>Category</span>
-          <div className="pick">
-            {acct && <CategoryIcon account={acct} />}
-            <select className="input" value={acct} disabled={!!account} onChange={(e) => setAcct(e.target.value)}>
-              <option value="">Choose…</option>
-              {categories(ledger).map((c) => (
-                <option key={c.name} value={c.name} disabled={!account && budgeted.has(c.name)}>{c.label}</option>
-              ))}
-            </select>
-          </div>
-        </label>
+        <div className="card sum">
+          <CategoryIcon account={account} />
+          <span className="grow">{accountLabel(ledger, account)}</span>
+        </div>
         <label className="field">
           <span>Monthly amount</span>
           <input className="input" inputMode="decimal" placeholder="$500" value={amount} onChange={(e) => setAmount(e.target.value)} />
@@ -271,8 +351,8 @@ function BudgetEditor({ ledger, account, month, onSave, onClose }: {
         <div className="field">
           <span>When the month ends</span>
           <div className="seg">
-            <button className={mode === 'rollover' ? 'on' : ''} onClick={() => setMode('rollover')}>Roll over</button>
             <button className={mode === 'fixed' ? 'on' : ''} onClick={() => setMode('fixed')}>Start fresh</button>
+            <button className={mode === 'rollover' ? 'on' : ''} onClick={() => setMode('rollover')}>Roll over</button>
           </div>
           <p className="tiny muted">
             {mode === 'rollover'
@@ -283,9 +363,7 @@ function BudgetEditor({ ledger, account, month, onSave, onClose }: {
         <p className="tiny muted">Applies from {monthLabel(month)} onward. Earlier months keep their old budget.</p>
         {error && <p className="error">{error}</p>}
         <button className="btn primary block" onClick={() => save()}>Save budget</button>
-        {existing && existing.amount > 0 && (
-          <button className="btn danger block" onClick={() => save(true)}>Stop budgeting this category</button>
-        )}
+        {existing && <button className="btn danger block" onClick={() => save(true)}>Stop this budget</button>}
       </div>
     </Sheet>
   );

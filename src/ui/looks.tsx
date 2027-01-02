@@ -1,7 +1,7 @@
 // What things look like: the icons, and a color for each category, person and card.
 
 import type { CSSProperties } from 'react';
-import { SHARED, type Ledger } from '../lib/ledger';
+import { ALL_SPENDING, SHARED, type Ledger } from '../lib/ledger';
 
 /** Drawn with lines in a box of 24 by 24. */
 const PATHS: Record<string, string> = {
@@ -32,6 +32,7 @@ const PATHS: Record<string, string> = {
   people: 'M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.2a6.5 6.5 0 0 1 3 5.8',
   card: 'M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M7 15h3',
   bank: 'M3.5 9.5 12 4l8.5 5.5zM5.5 10v7M10 10v7M14 10v7M18.5 10v7M3.5 20h17',
+  wallet: 'M4 6.5V17a2.5 2.5 0 0 0 2.5 2.5h11A2.5 2.5 0 0 0 20 17v-6a2.5 2.5 0 0 0-2.5-2.5H6a2 2 0 0 1 0-4h11M16 14h.01',
   swap: 'M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4',
   // categories
   cart: 'M3 4h2.2l2.3 11.2a1.5 1.5 0 0 0 1.5 1.2h8.3a1.5 1.5 0 0 0 1.5-1.2L20.5 8H6M9.5 20.2h.01M17 20.2h.01',
@@ -107,6 +108,7 @@ const spare = (name: string) => SPARE[[...name].reduce((h, c) => (h * 31 + c.cha
 
 /** "Expenses:Food:Dining" goes by "Dining", and by "Food" if that says nothing. */
 export function categoryLook(account: string): { name: string; color: string } {
+  if (account === ALL_SPENDING) return { name: 'wallet', color: '#2f6fed' };
   for (const part of account.split(':').slice(1).reverse()) {
     const rule = CATEGORIES.find(([words]) => words.test(part.replace(/-/g, ' ')));
     if (rule) return { name: rule[1], color: rule[2] };

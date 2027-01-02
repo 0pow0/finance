@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromBeancount, toBeancount } from './beancount';
-import { ALL_SPENDING, newLedger, setBudget, simpleTxn, upsertTransaction, type Ledger } from './ledger';
+import { ALL_SPENDING, newLedger, setBudget, simpleTxn, updateAccount, upsertTransaction, type Ledger } from './ledger';
 import { beanCheck, hasBeanCheck } from './testing';
 
 function sample(): Ledger {
@@ -36,6 +36,14 @@ describe('beancount', () => {
     expect(gas.label).toBe('Gas');
     // Opened on first use, which is earlier than the ledger's creation date.
     expect(toBeancount(l)).toContain('2026-09-28 open Expenses:Transport:Gas USD');
+  });
+
+  it('keeps what you said about a card', () => {
+    const card = 'Liabilities:CreditCard:Chase';
+    const said = { label: 'My card', owner: 'Ana', combined: true, art: 'freedom-flex' };
+    const text = toBeancount(updateAccount(sample(), card, said));
+    expect(text).toContain('  picture: "freedom-flex"');
+    expect(fromBeancount(text).accounts.find((a) => a.name === card)).toMatchObject(said);
   });
 
   it('reads hand-written Beancount with elided amounts and comments', () => {

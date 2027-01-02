@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetFor, budgetReport, categoryEntries, categorySpending, spendingByPerson, usualSpending } from './budget';
+import { budgetFor, budgetReport, categoryEntries, categorySpending, spendingByCard, spendingByPerson, usualSpending } from './budget';
 import {
   ALL_SPENDING, SHARED, addAccount, newLedger, renamePerson, setBudget, setPeople, simpleTxn, updateAccount, upsertTransaction, type Ledger,
 } from './ledger';
@@ -125,6 +125,22 @@ describe('what a month usually costs', () => {
 });
 
 describe('per-person spending', () => {
+  it('splits spending by card, and together that is the spending of the month', () => {
+    const joint = 'Liabilities:CreditCard:Joint';
+    let l = addAccount(newLedger('2026-10-01'), joint, 'Joint card', '2026-10-01');
+    const buy = (date: string, card: string, c: number) =>
+      (l = upsertTransaction(l, simpleTxn({ date, payee: 'x', amount: c, card, category: GROC })));
+    buy('2026-10-05', CARD, 5000);
+    buy('2026-10-06', CARD, -1000); // refund
+    buy('2026-10-07', joint, 9000);
+    buy('2026-10-08', 'Assets:Cash', 700);
+    buy('2026-11-01', CARD, 300);
+
+    const by = spendingByCard(l, '2026-10');
+    expect(Object.fromEntries(by)).toEqual({ [CARD]: 4000, [joint]: 9000, '': 700 });
+    expect([...by.values()].reduce((a, b) => a + b, 0)).toBe(budgetReport(l, '2026-10').totalSpent);
+  });
+
   it('splits spending by card owner', () => {
     let l = setPeople(newLedger('2026-10-01'), ['Rui', 'Ziqi']);
     l = addAccount(l, 'Liabilities:CreditCard:Joint', 'Joint card', '2026-10-01');

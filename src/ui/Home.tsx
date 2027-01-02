@@ -1,20 +1,21 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { lookAlikes, type Alike, type CardBalance } from '../lib/balances';
 import { bankView, fromBank, handEntered, isPendingTxn, livePending, pendingSpent } from '../lib/bankview';
+import { CARD_ART, NO_ART, artOf } from '../lib/cardart';
 import { cardInfo, cardTitle, countedOnce, groupByOwner } from '../lib/cards';
 import {
-  budgetFor, budgetReport, categoryEntries, categorySpending, spendingByPerson, usualSpending, type BudgetRow,
+  budgetFor, budgetReport, categoryEntries, categorySpending, spendingByCard, spendingByPerson, usualSpending, type BudgetRow,
 } from '../lib/budget';
 import { addMonths, monthLabel, monthOf, todayISO } from '../lib/dates';
 import {
   ALL_SPENDING, SHARED, accountLabel, isAccountUsed, isCard, isCategory, setBudget, sortedTransactions, txnSides, updateAccount,
-  type BudgetMode, type Ledger, type Transaction,
+  type Account, type BudgetMode, type Ledger, type Transaction,
 } from '../lib/ledger';
 import { centsToDecimal, formatUSD, parseCents, type Cents } from '../lib/money';
 import { cardChecks } from '../lib/settle';
 import { CardCheck } from './CardCheck';
 import { AlikeNote, Sheet, categories, shortDate } from './common';
-import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, StoreIcon, cardParts, categoryLook, colored } from './looks';
+import { Avatar, CardArtwork, CardPicture, CategoryIcon, Chevron, Glyph, Icon, StoreIcon, cardParts, categoryLook, colored } from './looks';
 import { Questions } from './Questions';
 
 export function Home({ ledger, status, month, setMonth, onChange, later, setLater, reviewCount, onReview, person, setPerson, onOpenSettings, onOpenTxn }: {
@@ -40,6 +41,7 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
   const alikes = useMemo(() => lookAlikes(ledger, balances), [ledger, balances]);
   const view = useMemo(() => bankView(ledger), [ledger]);
   const report = useMemo(() => budgetReport(view, month), [view, month]);
+  const onCards = useMemo(() => spendingByCard(view, month), [view, month]);
   const byPerson = useMemo(() => spendingByPerson(view, month), [view, month]);
   const pending = pendingSpent(view, month);
   const byHand = handEntered(ledger, month);
@@ -125,7 +127,7 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
 
       {current ? (
         <PersonView ledger={view} month={month} person={current} onPick={setViewing}
-          cards={<CardsSection ledger={ledger} balances={shown} person={current} onPick={setViewingCard} />} />
+          cards={<CardsSection ledger={ledger} balances={shown} month={month} spent={onCards} person={current} onPick={setViewingCard} />} />
       ) : (<>
       <ByPerson ledger={ledger} byPerson={byPerson} views={views}
         onPick={setPerson} onOpenSettings={onOpenSettings} />
@@ -159,12 +161,12 @@ export function Home({ ledger, status, month, setMonth, onChange, later, setLate
         </>
       )}
 
-      <CardsSection ledger={ledger} balances={balances} onPick={setViewingCard} />
+      <CardsSection ledger={ledger} balances={balances} month={month} spent={onCards} onPick={setViewingCard} />
 
       </>)}
 
       {viewingCard && balances.find((b) => b.account.name === viewingCard) && (
-        <CardBalanceSheet ledger={ledger} alikes={alikes} card={balances.find((b) => b.account.name === viewingCard)!}
+        <CardBalanceSheet ledger={ledger} alikes={alikes} month={month} spent={onCards.get(viewingCard) ?? 0} card={balances.find((b) => b.account.name === viewingCard)!}
           onClose={() => setViewingCard(null)}
           onOpenTxn={(t) => { setViewingCard(null); onOpenTxn(t); }}
           onChange={onChange} />
@@ -488,7 +490,7 @@ function CategorySheet({ ledger, alikes, account, month, person, budgeted, onClo
                     </div>
                     <div className="tiny muted">
                       {[shortDate(t.date), isPendingTxn(t) && 'Pending', !person && card?.owner].filter(Boolean).join(' · ')}
-                      {card && <> · <CardIcon title={cardTitle(ledger, card)} />{cardParts(cardTitle(ledger, card)).name}</>}
+                      {card && <> · <CardPicture ledger={ledger} card={card} />{cardTitle(ledger, card)}</>}
                     </div>
                     <AlikeNote alike={alikes.get(t.id)} />
                   </div>
@@ -581,9 +583,14 @@ function CheckLine({ ledger, cards }: { ledger: Ledger; cards: CardBalance[] }) 
   return <p className="tiny bits"><span className={cls}>{text}</span>{at && <span className="muted">{at}</span>}</p>;
 }
 
-function CardsSection({ ledger, balances, person, onPick }: {
+const shortMonth = (month: string) => monthLabel(month).slice(0, 3);
+
+function CardsSection({ ledger, balances, month, spent, person, onPick }: {
   ledger: Ledger;
   balances: CardBalance[];
+  month: string;
+  /** What was bought on each card in that month. */
+  spent: Map<string, number>;
   /** Set when these are one person's cards. */
   person?: string;
   onPick: (account: string) => void;
@@ -610,22 +617,25 @@ function CardsSection({ ledger, balances, person, onPick }: {
               const info = cardInfo(ledger, c.account.name);
               const pending = c.bank?.status === 'pending' ? 0 : pendingByCard[c.account.name] ?? 0;
               const facts = [
+                pending !== 0 ? `${formatUSD(pending)} pending` : '',
                 info.login && (!c.account.owner || !info.connected) ? `From ${info.login}${info.connected ? '' : ', no longer connected'}` : '',
                 stale.includes(c) ? `Bank data from ${refreshedText(ledger.bankBalances![c.account.name])}` : '',
               ].filter(Boolean);
+              const { name, digits } = cardParts(cardTitle(ledger, c.account));
               return (
                 <button className="row" key={c.account.name} onClick={() => onPick(c.account.name)}>
-                  <CardIcon title={cardTitle(ledger, c.account)} />
+                  <CardPicture ledger={ledger} card={c.account} size="mid" />
                   <div className="grow">
+                    <div className="title full">{name}</div>
                     <div className="spread">
-                      <span className="title">{cardParts(cardTitle(ledger, c.account)).name}</span>
+                      <span className="tiny muted">{digits && `••${digits}`}</span>
                       <span className="amt">{formatUSD(c.owed)}</span>
                     </div>
                     <div className="tiny bits">
                       <span className={st.cls}>{st.text}</span>
-                      {pending !== 0 && <span className="muted">{formatUSD(pending)} pending</span>}
                       {facts.map((f) => <span key={f} className="muted">{f}</span>)}
                     </div>
+                    <div className="tiny muted">{formatUSD(spent.get(c.account.name) ?? 0)} spent in {shortMonth(month)}</div>
                   </div>
                 </button>
               );
@@ -637,8 +647,38 @@ function CardsSection({ ledger, balances, person, onPick }: {
   );
 }
 
-function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }: {
+/** The banks' pictures to choose from, the ones of this card's bank first. */
+function PictureSheet({ card, login = '', onPick, onClose }: { card: Account; login?: string; onPick: (art: string) => void; onClose: () => void }) {
+  const now = artOf(card);
+  const own = (bank: string) => now?.bank === bank || [login, card.label].some((s) => s.toLowerCase().includes(bank.toLowerCase()));
+  const banks = [...new Set(CARD_ART.map((a) => a.bank))].sort((a, b) => Number(own(b)) - Number(own(a)));
+  return (
+    <Sheet title="Card picture" onClose={onClose}>
+      <div className="stack">
+        {banks.map((bank) => (
+          <div key={bank}>
+            <h3>{bank}</h3>
+            <div className="pictures">
+              {CARD_ART.filter((a) => a.bank === bank).map((a) => (
+                <button key={a.id} aria-pressed={a === now} onClick={() => onPick(a.id)}>
+                  <CardArtwork art={a} size="full" lazy />
+                  <span>{a.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+        <button className="btn block" onClick={() => onPick(NO_ART)}>No picture</button>
+      </div>
+    </Sheet>
+  );
+}
+
+function CardBalanceSheet({ ledger, alikes, month, spent, card, onClose, onOpenTxn, onChange }: {
   ledger: Ledger;
+  month: string;
+  /** What was bought on it in that month. */
+  spent: number;
   alikes: Map<string, Alike>;
   card: CardBalance;
   onClose: () => void;
@@ -646,6 +686,7 @@ function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }
   onChange: (l: Ledger) => void;
 }) {
   const [limit, setLimit] = useState(15);
+  const [choosing, setChoosing] = useState(false);
   const { name, owner } = card.account;
   const mine = sortedTransactions(ledger).filter((t) => t.postings.some((p) => p.account === name));
   const b = card.bank;
@@ -654,15 +695,26 @@ function CardBalanceSheet({ ledger, alikes, card, onClose, onOpenTxn, onChange }
   const twice = countedOnce(ledger, name);
   const pending = livePending(ledger).filter((p) => p.card === name);
   const people = ledger.people ?? [];
-  const title = cardTitle(ledger, card.account);
+  const title = cardParts(cardTitle(ledger, card.account));
+  if (choosing) {
+    return <PictureSheet card={card.account} login={info.login} onClose={() => setChoosing(false)}
+      onPick={(art) => { onChange(updateAccount(ledger, name, { art })); setChoosing(false); }} />;
+  }
   return (
-    <Sheet title={cardParts(title).name} onClose={onClose} viewOnly>
+    <Sheet title={title.name} onClose={onClose} viewOnly>
       <div className="stack">
+        <div className="card-hero">
+          <CardPicture ledger={ledger} card={card.account} size="full" />
+          <p className="small muted bits">
+            {title.digits && <span>••{title.digits}</span>}
+            {owner && <span>{owner}</span>}
+            <button className="btn link" onClick={() => setChoosing(true)}>{artOf(card.account) ? 'Change picture' : 'Choose a picture'}</button>
+          </p>
+        </div>
         <div className="card stack">
-          <div className="sum">
-            <CardIcon title={title} />
-            <span className="grow">{card.owed < 0 ? 'In credit' : owner && owner !== SHARED ? `${owner} owes` : 'You owe'}</span>
-            <span className="mid-number">{formatUSD(Math.abs(card.owed))}</span>
+          <div className="figures">
+            <span><span>{card.owed < 0 ? 'In credit' : owner && owner !== SHARED ? `${owner} owes` : 'You owe'}</span><b>{formatUSD(Math.abs(card.owed))}</b></span>
+            <span><span>Spent in {shortMonth(month)}</span><b>{formatUSD(spent)}</b></span>
           </div>
           {b?.status !== 'mismatch' && <p className={`small ${statusLine(card).cls}`}>{b?.status === 'match' ? `✓ Matches the bank on ${asOf}` : statusLine(card).text}</p>}
           {b && b.status !== 'match' && (

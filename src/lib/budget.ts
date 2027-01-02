@@ -1,6 +1,6 @@
 import { addMonths, monthOf } from './dates';
 import {
-  ALL_SPENDING, isCategory, ownerMap, sortedTransactions, txnOwner,
+  ALL_SPENDING, isCard, isCategory, ownerMap, sortedTransactions, txnOwner,
   type BudgetEntry, type BudgetMode, type Ledger, type Transaction,
 } from './ledger';
 import type { Cents } from './money';
@@ -154,6 +154,19 @@ export function spendingByPerson(ledger: Ledger, month: string): Map<string, Cen
     if (!spent) continue;
     const who = txnOwner(ledger, t, owners) ?? '';
     out.set(who, (out.get(who) ?? 0) + spent);
+  }
+  return out;
+}
+
+/** What was bought on each card in a month. Together that is all spending, with purchases without a card under ''. */
+export function spendingByCard(ledger: Ledger, month: string): Map<string, Cents> {
+  const out = new Map<string, Cents>();
+  for (const t of ledger.transactions) {
+    if (monthOf(t.date) !== month) continue;
+    const spent = t.postings.filter((p) => isCategory(p.account)).reduce((s, p) => s + p.amount, 0);
+    if (!spent) continue;
+    const card = t.postings.find((p) => isCard(p.account))?.account ?? '';
+    out.set(card, (out.get(card) ?? 0) + spent);
   }
   return out;
 }

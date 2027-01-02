@@ -2,14 +2,15 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import pkg from './package.json' with { type: 'json' };
+import { ART_HOSTS } from './src/lib/cardart.ts';
 
 // Strict Content Security Policy for the production build: the app may only load its own files
-// and talk to GitHub's API (for encrypted sync). No third-party scripts, no inline scripts.
+// and the banks' pictures of cards, and talk to GitHub's API (for encrypted sync). No third-party scripts, no inline scripts.
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data: blob:",
+  `img-src 'self' data: blob: ${ART_HOSTS.join(' ')}`,
   "connect-src 'self' https://api.github.com",
   "manifest-src 'self'",
   "worker-src 'self'",

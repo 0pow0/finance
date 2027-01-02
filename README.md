@@ -16,6 +16,7 @@ exported and checked with standard tools.
 - Activity list with search and card filters
 - Encrypted backup download and restore; set up a second phone from the household key
 - Export to / import from a Beancount file
+- Cards with the picture their bank shows of them, and the marks of well-known stores next to purchases
 - Works offline and installs to the iPhone Home Screen
 - Unlocks with Face ID (a passkey), next to the passphrase
 - Light or dark: follows the iPhone, or is chosen on each phone
@@ -36,7 +37,8 @@ exported and checked with standard tools.
 | On each phone | Stored in IndexedDB, wrapped by a key derived from that phone's passphrase (PBKDF2-SHA256, 600k iterations). |
 | Backups | Encrypted with the household key only — no passphrase-derived material — so a leaked backup can't be brute-forced via the passphrase. |
 | Recovery | The household key is shown once as a 55-character code (with typo checksum) to print and keep safe. |
-| The web page | Only serves code. A strict Content Security Policy allows no third-party scripts and no network access except `api.github.com` (for future sync). |
+| The web page | Only serves code. A strict Content Security Policy allows no third-party scripts and no network access except `api.github.com` (for sync) and the banks' websites (only for pictures of cards). |
+| Pictures | The marks of stores are part of the app, so no website learns where you shop. The picture of a card comes straight from its bank's website, which sees an internet address asking for that picture, but not from which site or for whom. Each picture is asked for once, then the phone keeps it. |
 | Auto-lock | After 1–60 minutes idle (default 5); the key is dropped from memory. |
 | Sync | The ledger is pushed to a private repo encrypted with the household key. Each phone's GitHub token is stored encrypted on that phone only. |
 | Bank import | The daily job (`importer/`) encrypts new transactions to the household's import *public* key; only the phones hold the private key. |

@@ -102,6 +102,7 @@ export function toBeancount(ledger: Ledger): string {
     if (a.owner) out.push(`  owner: ${quote(a.owner)}`);
     if (a.notSame?.length) out.push(`  not_same: ${quote(a.notSame.join(' '))}`);
     if (a.combined) out.push('  combined: TRUE');
+    if (a.art) out.push(`  picture: ${quote(a.art)}`);
   }
   out.push('');
 
@@ -231,11 +232,13 @@ export function fromBeancount(text: string): Ledger {
       }
       const owner = meta.get('owner');
       const notSame = meta.get('not_same')?.split(' ').filter(Boolean);
+      const art = meta.get('picture');
       accounts.set(name, {
         name, label: meta.get('label') ?? defaultLabel(name), open: date,
         ...(owner ? { owner } : {}),
         ...(notSame?.length ? { notSame } : {}),
         ...(meta.get('combined') === 'TRUE' ? { combined: true } : {}),
+        ...(art ? { art } : {}),
       });
     } else if ((m = CLOSE_RE.exec(b.head))) {
       const acct = accounts.get(m[2]);

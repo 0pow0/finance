@@ -9,7 +9,7 @@ import {
 import { centsToDecimal, formatUSD, parseCents } from '../lib/money';
 import { Sheet, cards, categories, categoryGroup, shortDate, transferAccounts } from './common';
 import { useConfirm } from './confirm';
-import { CardIcon, CategoryIcon, SpendingIcon, StoreIcon } from './looks';
+import { CardPicture, CategoryIcon, SpendingIcon, StoreIcon, cardParts } from './looks';
 
 /** The most recent category and card used with this payee, to pre-fill the form. */
 function lastUse(ledger: Ledger, payee: string): { category?: string; card?: string } {
@@ -120,7 +120,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
         {txn && <StoreIcon payee={txn.payee || txn.narration} account={txn.postings.find((p) => isCategory(p.account))?.account} letter />}
         <p className="big-number">{formatUSD(Math.abs(txn?.postings[0]?.amount ?? 0))}</p>
         <p className="muted">{new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</p>
-        {own && <p className="facts-card"><CardIcon title={cardTitle(ledger, own)} /><span>{cardText(own)}</span></p>}
+        {own && <p className="facts-card"><CardPicture ledger={ledger} card={own} /><span>{[own.owner, cardTitle(ledger, own)].filter(Boolean).join(' · ')}</span></p>}
         <p className="tiny muted">{note}</p>
       </div>
     );
@@ -153,6 +153,7 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
   }
 
   const own = cardList.find((c) => c.name === card);
+  const digits = own && cardParts(cardTitle(ledger, own)).digits;
   const groups = new Map<string, typeof catList>();
   for (const c of catList) {
     const g = categoryGroup(c.name);
@@ -216,9 +217,9 @@ export function TxnEditor({ ledger, txn, onSave, onDelete, onClose }: {
         {!bank && (
           <>
             <div className="field">
-              <span>Card</span>
+              <span className="spread"><span>Card</span>{digits && <span>••{digits}</span>}</span>
               <div className="pick">
-                {own && <CardIcon title={cardTitle(ledger, own)} />}
+                {own && <CardPicture ledger={ledger} card={own} />}
                 <select className="input" aria-label="Card" value={card} onChange={(e) => setCard(e.target.value)}>
                   {!own && <option value="">Choose a card…</option>}
                   {cardList.map((c) => <option key={c.name} value={c.name}>{cardText(c)}</option>)}

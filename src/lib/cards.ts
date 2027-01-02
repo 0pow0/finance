@@ -337,7 +337,7 @@ export function mergeCards(ledger: Ledger, from: string, into: string): Ledger {
     delete out[from];
     return out;
   };
-  const owner = ledger.accounts.find((a) => a.name === from)?.owner;
+  const { owner, art } = ledger.accounts.find((a) => a.name === from) ?? {};
   const first = transactions.filter((t) => t.postings.some((p) => p.account === into)).map((t) => t.date).sort()[0];
   const balances = ledger.bankBalances && moveNewer(ledger.bankBalances);
   if (settled && balances?.[into]) {
@@ -354,7 +354,7 @@ export function mergeCards(ledger: Ledger, from: string, into: string): Ledger {
     accounts: ledger.accounts.map((a) => {
       if (a.name === from) return { ...a, deleted: true, closed: true, updatedAt: now };
       if (a.name !== into) return a;
-      return { ...a, ...(!a.owner && owner ? { owner } : {}), ...(first && first < a.open ? { open: first } : {}), updatedAt: now };
+      return { ...a, ...(!a.owner && owner ? { owner } : {}), ...(!a.art && art ? { art } : {}), ...(first && first < a.open ? { open: first } : {}), updatedAt: now };
     }),
     ...(balances ? { bankBalances: balances } : {}),
     ...(ledger.pendingCharges ? { pendingCharges: moveNewer(ledger.pendingCharges) } : {}),

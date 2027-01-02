@@ -11,7 +11,7 @@ import { checkPassphrase, eraseVault, type Session } from '../lib/vault';
 import { Sheet, categoryGroup, readFileText, saveFile } from './common';
 import { useConfirm } from './confirm';
 import { FaceIdSheet } from './FaceId';
-import { Avatar, CardIcon, CategoryIcon, Chevron, Glyph, Icon, cardParts } from './looks';
+import { Avatar, CardPicture, CategoryIcon, Chevron, Glyph, Icon, cardParts } from './looks';
 import { chooseTheme, chosenTheme } from './theme';
 import { describeStatus, timeAgo, type SyncControls } from './useSync';
 import { importedCount, removeUnreviewedImports } from '../lib/importer';
@@ -251,7 +251,7 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
                   const card = ledger.accounts.find((x) => x.name === (a.account ?? a.copyOf));
                   return (
                     <button className="row" key={id} onClick={() => setDialog({ kind: 'bank', id })}>
-                      {card ? <CardIcon title={cardTitle(ledger, card)} /> : <Glyph name="bank" color="#8a93a6" />}
+                      {card ? <CardPicture ledger={ledger} card={card} /> : <Glyph name="bank" color="#8a93a6" />}
                       <span className="grow">
                         <span className="block">{a.name}</span>
                         <span className="tiny muted block">{[a.org, feedNote(ledger, a)].filter(Boolean).join(' · ')}</span>
@@ -288,17 +288,21 @@ export function Settings({ session, ledger, onChange, onReplace, onLock, onErase
             <div key={g.owner ?? ''}>
               {people.length > 0 && <div className="day-head"><span>{g.owner ?? 'No owner yet'}</span></div>}
               <div className="list">
-                {g.items.map((a) => (
-                  <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'card', account: a })}>
-                    <CardIcon title={cardTitle(ledger, a)} />
-                    <span className="grow">
-                      <span className="block">{cardParts(cardTitle(ledger, a)).name}</span>
-                      {!cardInfo(ledger, a.name).connected && <span className="tiny muted block">Not connected to a bank</span>}
-                    </span>
-                    {a.closed && <span className="badge">Hidden</span>}
-                    <Chevron />
-                  </button>
-                ))}
+                {g.items.map((a) => {
+                  const { name, digits } = cardParts(cardTitle(ledger, a));
+                  const facts = [digits && `••${digits}`, !cardInfo(ledger, a.name).connected && 'Not connected to a bank'].filter(Boolean);
+                  return (
+                    <button className="row" key={a.name} onClick={() => setDialog({ kind: 'account', type: 'card', account: a })}>
+                      <CardPicture ledger={ledger} card={a} />
+                      <span className="grow">
+                        <span className="block">{name}</span>
+                        {facts.length > 0 && <span className="tiny muted block">{facts.join(' · ')}</span>}
+                      </span>
+                      {a.closed && <span className="badge">Hidden</span>}
+                      <Chevron />
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ))}

@@ -15,6 +15,8 @@ export interface Account {
   notSame?: string[];
   /** You said that the bank accounts that go into this card are all one card. */
   combined?: boolean;
+  /** For cards: the picture you chose for it (see cardart.ts). Without one, its name decides. */
+  art?: string;
   /** Removed by the user. Kept as a marker so the removal syncs to the other phone. */
   deleted?: boolean;
   /** When this record last changed (ISO time). Used to merge edits from both phones. */
@@ -331,7 +333,7 @@ export function addAccount(ledger: Ledger, name: string, label: string, open: st
   return { ...ledger, accounts: [...ledger.accounts, { name, label, open, updatedAt: nowISO() }] };
 }
 
-export function updateAccount(ledger: Ledger, name: string, patch: Partial<Pick<Account, 'label' | 'closed' | 'owner' | 'combined'>>): Ledger {
+export function updateAccount(ledger: Ledger, name: string, patch: Partial<Pick<Account, 'label' | 'closed' | 'owner' | 'combined' | 'art'>>): Ledger {
   return {
     ...ledger,
     accounts: ledger.accounts.map((a) => (a.name === name ? { ...a, ...patch, updatedAt: nowISO() } : a)),

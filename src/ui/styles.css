@@ -188,15 +188,33 @@ button.row:active { background: var(--surface-2); }
   border-radius: 50%; background: var(--c); color: #fff; font: 700 15px/1 var(--num);
 }
 .mini-card {
-  flex: 0 0 46px; display: flex; align-items: flex-end; justify-content: flex-end; height: 31px; padding: 0 5px 5px;
-  border-radius: 7px; background: linear-gradient(145deg, color-mix(in srgb, var(--c) 82%, #fff), var(--c) 60%); color: #fff;
+  position: relative; flex: 0 0 46px; display: flex; align-items: flex-end; justify-content: flex-end; width: 46px; aspect-ratio: 1.586; padding: 0 5px 5px;
+  overflow: hidden; border-radius: 4px; background: linear-gradient(145deg, var(--c, var(--surface-2)), var(--c2, var(--surface-2))); color: #fff;
   font: 600 10px/1 var(--num); font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--text) 18%, transparent), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
-.tiny > .mini-card {
-  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 16px; margin: 0 5px 0 1px; padding: 0;
-  border-radius: 4px; font-size: 9.5px; vertical-align: 1px;
-}
+.mini-card > img { position: absolute; max-width: none; object-fit: cover; opacity: 0; }
+.mini-card.shown { background: none; }
+.mini-card.shown > img { opacity: 1; }
+.mini-card.mid { flex-basis: 92px; width: 92px; padding: 0 8px 8px; border-radius: 7px; font-size: 13px; }
+.mini-card.full { width: 100%; padding: 0 7% 6%; border-radius: 5% / 7.93%; font-size: 18px; letter-spacing: 0.08em; }
+.tiny > .mini-card { display: inline-block; width: 24px; margin: 0 5px 0 1px; padding: 0; border-radius: 3px; font-size: 0; vertical-align: -3px; }
+.row:has(> .mini-card.mid) { align-items: flex-start; }
+.row:has(> .mini-card.mid)::before { left: 120px; }
+.row > .mini-card.mid { margin-top: 3px; }
+
+.card-hero { display: grid; justify-items: center; gap: 8px; }
+.card-hero > .mini-card { width: min(78%, 300px); box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--text) 18%, transparent), 0 6px 20px rgba(0, 0, 0, 0.22); }
+.card-hero > p { align-items: center; justify-content: center; }
+.figures { display: flex; justify-content: space-between; gap: 12px; }
+.figures > span > * { display: block; }
+.figures > span > span { color: var(--muted); font-size: 13px; }
+.figures > span + span { text-align: right; }
+.figures b { font: 600 22px/1.3 var(--num); font-variant-numeric: tabular-nums; }
+.pictures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 12px; }
+.pictures > button { display: grid; align-content: start; gap: 7px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 12px; line-height: 1.3; }
+.pictures > button[aria-pressed="true"] > .mini-card { outline: 3px solid var(--accent); outline-offset: 2px; }
+.pictures > button:active { opacity: 0.65; }
 .new-dot { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; }
 .new-dot.on { background: var(--accent); }
 .new-dot.inline { display: inline-block; margin: 0 8px 1px 0; vertical-align: middle; }
@@ -272,7 +290,6 @@ select.input {
 /* A menu with the picture of what's chosen in front of it. */
 .pick { position: relative; }
 .pick > .glyph, .pick > .mini-card { position: absolute; z-index: 1; left: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
-.pick > .mini-card { width: 46px; }
 .pick > .glyph { width: 30px; height: 30px; border-radius: 9px; }
 .pick > .glyph svg { width: 18px; height: 18px; }
 .pick > .glyph + .input { padding-left: 54px; }

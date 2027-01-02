@@ -1,8 +1,10 @@
 // What things look like: the icons, and a color for each category, person and card.
 
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { brandOf } from '../lib/brands';
-import { ALL_SPENDING, SHARED, type Ledger } from '../lib/ledger';
+import { artOf, type CardArt } from '../lib/cardart';
+import { cardTitle } from '../lib/cards';
+import { ALL_SPENDING, SHARED, type Account, type Ledger } from '../lib/ledger';
 import { MARKS, type Mark } from './marks';
 
 /** Drawn with lines in a box of 24 by 24. */
@@ -156,21 +158,32 @@ export function Avatar({ ledger, name }: { ledger: Ledger; name?: string }) {
   return <span className="avatar" style={colored(color)} aria-hidden>{name ? [...name][0].toUpperCase() : '?'}</span>;
 }
 
-/** The color of a card by its name, the more exact ones first. */
-const CARDS: Array<[RegExp, string]> = [
-  [/reserve/i, '#1d2b49'],
-  [/sapphire/i, '#1f5196'],
-  [/freedom/i, '#3a86c8'],
-  [/platinum/i, '#7f8a9a'],
-  [/gold/i, '#b0842c'],
-  [/amex|american express/i, '#2e77bb'],
-  [/discover/i, '#dd6f22'],
-  [/costco|citi/i, '#0f5c99'],
-  [/capital one|venture|savor|quicksilver/i, '#a5343f'],
-  [/apple/i, '#8b93a0'],
-  [/bilt/i, '#2c2d31'],
-  [/chase/i, '#1e5fb3'],
+/** The colors of a card without a picture: one runs into the other, and the text on it. */
+type CardColors = [from: string, to: string, ink?: string];
+
+/** Near the colors of the real cards, by name, the more exact ones first. Small text stays readable on all of them. */
+const CARDS: Array<[RegExp, CardColors]> = [
+  [/reserve/i, ['#2f4168', '#0c1424']],
+  [/sapphire/i, ['#2263b3', '#0f2f66']],
+  [/freedom flex/i, ['#4a58c0', '#232a6e']],
+  [/freedom/i, ['#0c6c8a', '#0a4a6b']],
+  [/platinum|quicksilver/i, ['#e1e5ea', '#a3acb7', '#1b2431']],
+  [/gold/i, ['#ecd08c', '#bd9340', '#2e2005']],
+  [/amex|american express|delta|skymiles/i, ['#1e68a3', '#0f4a7e']],
+  [/discover/i, ['#ad4810', '#7a2f08']],
+  [/costco|citi|double cash/i, ['#2265a3', '#0e3a69']],
+  [/savor/i, ['#a33a2c', '#5f1a13']],
+  [/capital one|venture/i, ['#27496f', '#0e1f34']],
+  [/apple/i, ['#f7f7f9', '#d3d6db', '#1d1d1f']],
+  [/bilt/i, ['#34363c', '#131417']],
+  [/amazon|prime/i, ['#33475c', '#141d27']],
+  [/target/i, ['#b8121d', '#6f0810']],
+  [/bank of america|wells fargo/i, ['#b0222d', '#660d16']],
+  [/chase/i, ['#1f5fb0', '#0d3468']],
 ];
+
+/** For a card whose name says nothing: always the same one for the same number. */
+const SPARE_CARDS: CardColors[] = [['#53627b', '#293346'], ['#5d5285', '#2f2849'], ['#2c6a61', '#14403a'], ['#7c4f5f', '#432733']];
 
 /** "Chase Freedom ••5678" in its two parts. */
 export function cardParts(title: string): { name: string; digits: string } {
@@ -178,8 +191,56 @@ export function cardParts(title: string): { name: string; digits: string } {
   return m ? { name: m[1], digits: m[2] } : { name: title, digits: '' };
 }
 
-/** A small card in its color, with the last digits of its number. */
-export function CardIcon({ title }: { title: string }) {
+function cardColors(title: string): CSSProperties {
   const { name, digits } = cardParts(title);
-  return <span className="mini-card" style={colored(CARDS.find(([words]) => words.test(name))?.[1] ?? '#5b6b88')}>{digits}</span>;
+  const [from, to, ink = '#fff'] = CARDS.find(([words]) => words.test(name))?.[1] ?? SPARE_CARDS[Number(digits) % SPARE_CARDS.length];
+  return { '--c': from, '--c2': to, color: ink } as CSSProperties;
+}
+
+/** The pictures that showed already. They don't start with the plain card again. */
+const seen = new Set<string>();
+
+/** Lays the card in the picture over its frame, with what is around it outside. */
+function fit([left, top, right, bottom] = [0.01, 0.01, 0.01, 0.01]): CSSProperties {
+  const [w, h] = [1 - left - right, 1 - top - bottom];
+  const share = (x: number) => `${(x * 100).toFixed(2)}%`;
+  return { width: share(1 / w), height: share(1 / h), left: share(-left / w), top: share(-top / h) };
+}
+
+/** One of the banks' pictures. Until it is there, and if it can't be had, what is inside shows. */
+export function CardArtwork({ art, size = '', lazy, style, children }: {
+  art?: CardArt;
+  size?: '' | 'mid' | 'full';
+  /** Only loaded once it is about to be seen. */
+  lazy?: boolean;
+  style?: CSSProperties;
+  children?: ReactNode;
+}) {
+  const url = art?.url ?? '';
+  const [shown, setShown] = useState(seen.has(url));
+  const [failed, setFailed] = useState(false);
+  const fail = () => {
+    seen.delete(url);
+    setShown(false);
+    setFailed(true);
+    // The service worker keeps what came, and can't tell a picture from an error page.
+    if ('caches' in window) void caches.open('card-pictures-v1').then((c) => c.delete(url)).catch(() => {});
+  };
+  return (
+    <span className={`mini-card ${size} ${shown ? 'shown' : ''}`} style={style}>
+      {!shown && children}
+      {art && !failed && (
+        // The address last, or the browser would fetch it before it knows the rest.
+        <img alt="" referrerPolicy="no-referrer" loading={lazy ? 'lazy' : undefined} style={fit(art.crop)}
+          onLoad={() => { seen.add(url); setShown(true); }} onError={fail} src={url} />
+      )}
+    </span>
+  );
+}
+
+/** A card as the bank pictures it, or a plain one in its color with the last digits of its number. */
+export function CardPicture({ ledger, card, size }: { ledger: Ledger; card: Account; size?: 'mid' | 'full' }) {
+  const title = cardTitle(ledger, card);
+  const art = artOf(card);
+  return <CardArtwork key={art?.id} art={art} size={size} style={cardColors(title)}>{cardParts(title).digits}</CardArtwork>;
 }
